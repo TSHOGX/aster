@@ -34,6 +34,14 @@ func (e executorFixture) Cleanup(context.Context, projections.RunLease, evolutio
 }
 func workerStore(t *testing.T) *projections.Store {
 	t.Helper()
+	store, _ := workerStoreAt(t)
+	return store
+}
+
+// workerStoreAt is workerStore and also returns the database's path, for a
+// test that reads the run's row.
+func workerStoreAt(t *testing.T) (*projections.Store, string) {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "space.db")
 	store, err := projections.Open(context.Background(), path)
 	if err != nil {
@@ -47,10 +55,7 @@ func workerStore(t *testing.T) *projections.Store {
 	defer db.Close()
 	body, _ := json.Marshal(evolution.Run{ID: "run", GroupID: "group", BindingID: "binding", State: "queued", Budget: evolution.Budget{MaxTokens: 10}})
 	_, err = db.Exec(`INSERT INTO runs(id,group_id,binding_id,configuration_revision,occurrence_id,request,body,state) VALUES('run','group','binding',1,'occurrence','{}',?,'queued')`, body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return store
+	return store, path
 }
 func TestWorkerRenewsLeaseDuringExecution(t *testing.T) {
 	store := workerStore(t)
@@ -119,6 +124,9 @@ func (a revocableAuthority) AuthorizeRun(ctx context.Context, _ evolution.Run, _
 		return nil
 	}
 }
+
+// A run whose authority is revoked while it is in progress is stopped at
+// once: its executor is cancelled, and the run is not settled.
 func TestWorkerCancelsExecutorWhenAuthorityRevokedDuringRun(t *testing.T) {
 	store := workerStore(t)
 	authority := revocableAuthority{revoked: make(chan struct{})}
@@ -150,14 +158,20 @@ func (a authorityFunc) AuthorizeRun(ctx context.Context, run evolution.Run, clea
 	return a(ctx, run, cleanup)
 }
 
-func TestWorkerCompletionCancelsInFlightRenewalWithoutLosingSettlement(t *testing.T) {
+// A run completes and is settled while one of its authority checks is still
+// waiting for an answer. The check is abandoned when the executor has
+// returned: it is not waited for, and its answer does not change the outcome.
+// The authorization made before the settlement is still made.
+func TestWorkerCompletionAbandonsAnAuthorityCheckInFlightWithoutLosingSettlement(t *testing.T) {
 	store := workerStore(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	started := make(chan struct{})
 	var calls atomic.Int32
 	authority := authorityFunc(func(ctx context.Context, _ evolution.Run, _ bool) error {
-		// Admission and pre-execution checks precede the first renewal.
+		// The third authorization is the authority loop's first check, made
+		// while the executor runs. The first two are the admission and the
+		// check before the executor.
 		if calls.Add(1) == 3 {
 			close(started)
 			<-ctx.Done()
@@ -174,9 +188,11 @@ func TestWorkerCompletionCancelsInFlightRenewalWithoutLosingSettlement(t *testin
 		}
 	}}}
 	if err := worker.Step(ctx); err != nil {
-		t.Fatal("successful completion lost to renewal cancellation", err)
+		t.Fatal("successful completion lost to an authority check in flight", err)
 	}
 	run, err := store.Run(ctx, "group", "run")
+	// Four authorizations were made: the admission, the check before the
+	// executor, the loop's check and the one before the settlement.
 	if err != nil || run.State != "completed" || calls.Load() != 4 {
 		t.Fatal("terminal authority/settlement missing", run, calls.Load(), err)
 	}
