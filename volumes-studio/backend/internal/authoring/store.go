@@ -472,6 +472,7 @@ func (s *Store) Create(ctx context.Context, a Actor, input CreateInput) (Library
 	}
 	l = Library{ID: randomID(), Name: input.Name, Description: input.Description, Profile: input.Profile, MetadataRevision: 1}
 	if s.config.Owners != nil {
+		s.noteRemoteCall()
 		if err = s.config.Owners.ClaimLibrary(ctx, evolution.Principal{Issuer: a.Issuer, Subject: a.Subject, Kind: "human"}, l.ID); err != nil {
 			return Library{}, err
 		}

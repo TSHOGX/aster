@@ -35,6 +35,7 @@ func (s *Store) historyRepository(ctx context.Context, library string) (*history
 	return history.Open(ctx, filepath.Join(s.config.Directory, "history", library))
 }
 func (s *Store) authorizeLibrary(ctx context.Context, a Actor, library, action string) error {
+	s.noteRemoteCall()
 	if s.config.Authority == nil {
 		return ErrAuthority
 	}

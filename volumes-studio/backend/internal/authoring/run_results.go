@@ -26,6 +26,7 @@ type RunResultArtifacts interface {
 }
 
 func (s *Store) resultAuthority(ctx context.Context, scope evolution.RunResultScope) error {
+	s.noteRemoteCall()
 	if scope.Validate() != nil {
 		return ErrInvalid
 	}
@@ -142,6 +143,7 @@ func (s *Store) SubmitRunResult(ctx context.Context, scope evolution.RunResultSc
 					if err := s.resultAuthority(ctx, scope); err != nil {
 						return err
 					}
+					s.noteRemoteCall()
 					reader, err := s.config.RunArtifacts.ReadRunResultArtifact(ctx, scope, artifact)
 					if err != nil {
 						return err

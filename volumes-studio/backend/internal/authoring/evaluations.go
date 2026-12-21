@@ -35,6 +35,7 @@ type EvaluationSummary struct {
 }
 
 func (s *Store) RequestEvaluation(ctx context.Context, a Actor, library, preparedDigest string, input EvaluationRequestInput) (EvaluationSummary, error) {
+	s.noteRemoteCall()
 	var summary EvaluationSummary
 	if !manifest.ValidID(input.RequestID) || !manifest.ValidDigest(input.RequirementDigest) || input.Budget.Validate() != nil {
 		return summary, ErrInvalid
@@ -154,6 +155,7 @@ func (s *Store) evaluationRequest(ctx context.Context, library, id string) (evol
 	return assignment, grant, result, nil
 }
 func (s *Store) ReconcileEvaluation(ctx context.Context, a Actor, library, id string) (EvaluationSummary, error) {
+	s.noteRemoteCall()
 	if err := s.authorizeLibrary(ctx, a, library, "volume.review"); err != nil {
 		return EvaluationSummary{}, err
 	}
@@ -183,6 +185,7 @@ func (s *Store) ReconcileEvaluation(ctx context.Context, a Actor, library, id st
 		return summary, err
 	}
 	if grant == nil {
+		s.noteRemoteCall()
 		value, err := s.config.Evaluator.Authorize(ctx, assignment)
 		if err != nil {
 			return summary, err
@@ -199,6 +202,7 @@ func (s *Store) ReconcileEvaluation(ctx context.Context, a Actor, library, id st
 		}
 		grant = &value
 	}
+	s.noteRemoteCall()
 	if err = s.config.Evaluator.Admit(ctx, *grant); err != nil {
 		return summary, err
 	}
@@ -214,6 +218,7 @@ func (s *Store) ReconcileEvaluation(ctx context.Context, a Actor, library, id st
 // RefreshEvaluation accepts only the configured authenticated evaluator transport.
 // Raw report artifacts and dataset metadata are never included in browser summaries.
 func (s *Store) RefreshEvaluation(ctx context.Context, a Actor, library, id string) (EvaluationSummary, error) {
+	s.noteRemoteCall()
 	if err := s.authorizeLibrary(ctx, a, library, "volume.read"); err != nil {
 		return EvaluationSummary{}, err
 	}
@@ -239,6 +244,7 @@ func (s *Store) RefreshEvaluation(ctx context.Context, a Actor, library, id stri
 			return summary, err
 		}
 	}
+	s.noteRemoteCall()
 	result, err := s.config.Evaluator.Result(ctx, *grant)
 	if errors.Is(err, evolution.ErrEvaluationPending) {
 		if err = s.db.QueryRowContext(ctx, "SELECT state FROM evaluation_requests WHERE library_id=? AND id=?", library, id).Scan(&summary.State); err != nil {
@@ -314,6 +320,7 @@ func (s *Store) evaluationSummaries(ctx context.Context, library, digest string)
 	return result, rows.Err()
 }
 func (s *Store) evaluationCheckPassed(ctx context.Context, library, prepared, requirement string) (bool, error) {
+	s.noteRemoteCall()
 	rows, err := s.db.QueryContext(ctx, "SELECT assignment,result,grant FROM evaluation_requests WHERE library_id=? AND prepared_digest=? AND requirement_digest=? AND state='completed' AND result IS NOT NULL", library, prepared, requirement)
 	if err != nil {
 		return false, err
