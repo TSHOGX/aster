@@ -222,6 +222,21 @@ func (w *Worker) Step(ctx context.Context) error {
 		return errors.Join(err, cause)
 	}
 	if err != nil {
+		if errors.Is(err, ErrModelPending) {
+			// The run is waiting on a model call it has already dispatched,
+			// whose answer has not arrived. Nothing can be done for it until the
+			// answer exists, so the lease is given up now: the worker is free for
+			// other runs at once, and this run is offered again shortly. When it
+			// is taken, its provider call is looked up and not dispatched a
+			// second time.
+			//
+			// The renewal is stopped before the lease is shortened, so that no
+			// renewal pushes the lease out again after it has been shortened. If
+			// the lease has already run out it cannot be yielded, and the run is
+			// offered as any run with an expired lease is.
+			stopRenewal()
+			return errors.Join(ErrModelPending, w.Store.YieldRun(ctx, lease, yieldWithin(duration)))
+		}
 		stopRenewal()
 		return err
 	}
@@ -262,6 +277,15 @@ func (w *Worker) Step(ctx context.Context) error {
 		return settled(observer.ReconcilePause(ctx, run))
 	}
 	return settled(nil)
+}
+
+// yieldWithin is how long a yielded lease lasts: a third of the lease, and
+// never less than the shortest lease the store accepts.
+func yieldWithin(duration time.Duration) time.Duration {
+	if duration/3 < time.Second {
+		return time.Second
+	}
+	return duration / 3
 }
 
 // errAuthorityUnchecked is returned when a run went a full lease without its
