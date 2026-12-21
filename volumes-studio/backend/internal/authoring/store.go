@@ -491,8 +491,7 @@ func (s *Store) Create(ctx context.Context, a Actor, input CreateInput) (Library
 	}
 	// Step two, with the lock released: the owner claim.
 	if s.config.Owners != nil {
-		s.noteRemoteCall()
-		if err = s.config.Owners.ClaimLibrary(ctx, principal, l.ID); err != nil {
+		if err = s.owners().ClaimLibrary(ctx, principal, l.ID); err != nil {
 			// The row is marked by how the claim ended, which decides whether
 			// the name is free again. If the update fails, the row keeps
 			// saying the claim is in progress, and the name stays taken until
@@ -623,8 +622,7 @@ func (s *Store) reconcileClaims(ctx context.Context) error {
 			return fmt.Errorf("library claim %s does not match its request", c.request)
 		}
 		if s.config.Owners != nil {
-			s.noteRemoteCall()
-			err = s.config.Owners.ClaimLibrary(ctx, evolution.Principal{Issuer: c.actor.Issuer, Subject: c.actor.Subject, Kind: "human"}, c.library)
+			err = s.owners().ClaimLibrary(ctx, evolution.Principal{Issuer: c.actor.Issuer, Subject: c.actor.Subject, Kind: "human"}, c.library)
 			if errors.Is(err, ErrAuthority) {
 				if err = s.abandonClaim(ctx, c.actor, c.request); err != nil {
 					return err

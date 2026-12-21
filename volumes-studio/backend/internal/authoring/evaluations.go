@@ -35,7 +35,6 @@ type EvaluationSummary struct {
 }
 
 func (s *Store) RequestEvaluation(ctx context.Context, a Actor, library, preparedDigest string, input EvaluationRequestInput) (EvaluationSummary, error) {
-	s.noteRemoteCall()
 	var summary EvaluationSummary
 	if !manifest.ValidID(input.RequestID) || !manifest.ValidDigest(input.RequirementDigest) || input.Budget.Validate() != nil {
 		return summary, ErrInvalid
@@ -91,7 +90,7 @@ func (s *Store) RequestEvaluation(ctx context.Context, a Actor, library, prepare
 		return summary, ErrInvalid
 	}
 	principal := evolution.Principal{Issuer: a.Issuer, Subject: a.Subject, Kind: "human"}
-	profile, err := s.config.Evaluator.Profile(ctx, evolution.EvaluationProfileScope{GroupID: group, Requester: principal, LibraryID: library, Profile: requirement.Profile})
+	profile, err := s.evaluator().Profile(ctx, evolution.EvaluationProfileScope{GroupID: group, Requester: principal, LibraryID: library, Profile: requirement.Profile})
 	if err != nil {
 		return summary, err
 	}
@@ -155,7 +154,6 @@ func (s *Store) evaluationRequest(ctx context.Context, library, id string) (evol
 	return assignment, grant, result, nil
 }
 func (s *Store) ReconcileEvaluation(ctx context.Context, a Actor, library, id string) (EvaluationSummary, error) {
-	s.noteRemoteCall()
 	if err := s.authorizeLibrary(ctx, a, library, "volume.review"); err != nil {
 		return EvaluationSummary{}, err
 	}
@@ -180,13 +178,12 @@ func (s *Store) ReconcileEvaluation(ctx context.Context, a Actor, library, id st
 		if grant == nil {
 			return summary, ErrConflict
 		}
-		err = s.config.Evaluator.Cancel(ctx, *grant)
+		err = s.evaluator().Cancel(ctx, *grant)
 		summary.State = "cancelling"
 		return summary, err
 	}
 	if grant == nil {
-		s.noteRemoteCall()
-		value, err := s.config.Evaluator.Authorize(ctx, assignment)
+		value, err := s.evaluator().Authorize(ctx, assignment)
 		if err != nil {
 			return summary, err
 		}
@@ -202,8 +199,7 @@ func (s *Store) ReconcileEvaluation(ctx context.Context, a Actor, library, id st
 		}
 		grant = &value
 	}
-	s.noteRemoteCall()
-	if err = s.config.Evaluator.Admit(ctx, *grant); err != nil {
+	if err = s.evaluator().Admit(ctx, *grant); err != nil {
 		return summary, err
 	}
 	if _, err = s.db.ExecContext(ctx, "UPDATE evaluation_requests SET state='admitted' WHERE library_id=? AND id=? AND result IS NULL AND state='pending'", library, id); err != nil {
@@ -218,7 +214,6 @@ func (s *Store) ReconcileEvaluation(ctx context.Context, a Actor, library, id st
 // RefreshEvaluation accepts only the configured authenticated evaluator transport.
 // Raw report artifacts and dataset metadata are never included in browser summaries.
 func (s *Store) RefreshEvaluation(ctx context.Context, a Actor, library, id string) (EvaluationSummary, error) {
-	s.noteRemoteCall()
 	if err := s.authorizeLibrary(ctx, a, library, "volume.read"); err != nil {
 		return EvaluationSummary{}, err
 	}
@@ -240,12 +235,11 @@ func (s *Store) RefreshEvaluation(ctx context.Context, a Actor, library, id stri
 		return summary, err
 	}
 	if currentState == "cancelling" {
-		if err = s.config.Evaluator.Cancel(ctx, *grant); err != nil {
+		if err = s.evaluator().Cancel(ctx, *grant); err != nil {
 			return summary, err
 		}
 	}
-	s.noteRemoteCall()
-	result, err := s.config.Evaluator.Result(ctx, *grant)
+	result, err := s.evaluator().Result(ctx, *grant)
 	if errors.Is(err, evolution.ErrEvaluationPending) {
 		if err = s.db.QueryRowContext(ctx, "SELECT state FROM evaluation_requests WHERE library_id=? AND id=?", library, id).Scan(&summary.State); err != nil {
 			return summary, err
@@ -320,7 +314,6 @@ func (s *Store) evaluationSummaries(ctx context.Context, library, digest string)
 	return result, rows.Err()
 }
 func (s *Store) evaluationCheckPassed(ctx context.Context, library, prepared, requirement string) (bool, error) {
-	s.noteRemoteCall()
 	rows, err := s.db.QueryContext(ctx, "SELECT assignment,result,grant FROM evaluation_requests WHERE library_id=? AND prepared_digest=? AND requirement_digest=? AND state='completed' AND result IS NOT NULL", library, prepared, requirement)
 	if err != nil {
 		return false, err
@@ -359,7 +352,7 @@ func (s *Store) evaluationCheckPassed(ctx context.Context, library, prepared, re
 			if s.config.Evaluator == nil {
 				return false, ErrBusy
 			}
-			if err = s.config.Evaluator.Verify(ctx, grant); err != nil {
+			if err = s.evaluator().Verify(ctx, grant); err != nil {
 				return false, ErrBusy
 			}
 			return true, nil

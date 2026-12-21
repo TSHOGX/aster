@@ -35,11 +35,10 @@ func (s *Store) historyRepository(ctx context.Context, library string) (*history
 	return history.Open(ctx, filepath.Join(s.config.Directory, "history", library))
 }
 func (s *Store) authorizeLibrary(ctx context.Context, a Actor, library, action string) error {
-	s.noteRemoteCall()
 	if s.config.Authority == nil {
 		return ErrAuthority
 	}
-	decision, err := s.config.Authority.Authorize(ctx, evolution.AccessRequest{Principal: evolution.Principal{Issuer: a.Issuer, Subject: a.Subject, Kind: "human"}, LibraryID: library, Action: action})
+	decision, err := s.authority().Authorize(ctx, evolution.AccessRequest{Principal: evolution.Principal{Issuer: a.Issuer, Subject: a.Subject, Kind: "human"}, LibraryID: library, Action: action})
 	if err != nil {
 		return err
 	}

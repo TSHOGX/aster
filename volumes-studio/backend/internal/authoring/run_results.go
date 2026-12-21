@@ -57,8 +57,7 @@ func (s *Store) fetchRunResultArtifact(ctx context.Context, scope evolution.RunR
 	fetched = &fetchedArtifact{path: file.Name()}
 	// The size is bounded here as well as by materialize, so a stream longer
 	// than its manifest entry does not fill the disk while it is fetched.
-	s.noteRemoteCall()
-	reader, err := s.config.RunArtifacts.ReadRunResultArtifact(ctx, scope, artifact)
+	reader, err := s.runArtifacts().ReadRunResultArtifact(ctx, scope, artifact)
 	if err != nil {
 		fetched.discard()
 		file.Close()
@@ -96,8 +95,7 @@ func (s *Store) resultAuthority(ctx context.Context, scope evolution.RunResultSc
 	if s.config.RunResults == nil {
 		return ErrAuthority
 	}
-	s.noteRemoteCall()
-	return s.config.RunResults.AuthorizeRunResult(ctx, scope)
+	return s.runResults().AuthorizeRunResult(ctx, scope)
 }
 
 // runResultReader is the store or a transaction on it.
