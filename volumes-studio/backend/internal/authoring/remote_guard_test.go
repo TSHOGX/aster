@@ -48,10 +48,10 @@ func TestRemoteDependenciesAreReachedOnlyThroughTheStore(t *testing.T) {
 // lock and then calls out holds the lock for a network round trip, so a slow
 // identity or artifact service stalls every other Studio request.
 //
-// Only the paths that were moved are driven here. The store's other paths
-// that authorize under the lock, such as the catalogs, uploads, reviews and
-// merges, still do so: they are outside this change, and each would be
-// counted here.
+// The paths moved in this change are driven here. Four paths that write,
+// Chunk, CancelUpload, CompleteUpload and Merge, still authorize under the
+// lock: there the check stands right before the write it guards. They are
+// outside this change, and each would be counted here.
 func TestRemoteCallsUnderTheLockByPath(t *testing.T) {
 	ctx := context.Background()
 	t.Run("Create", func(t *testing.T) {
@@ -85,6 +85,39 @@ func TestRemoteCallsUnderTheLockByPath(t *testing.T) {
 		// The artifacts are transferred and the authority is checked with the
 		// lock released. Under the lock only the fetched files are installed.
 		assertCount(t, "SubmitRunResult", 0, count())
+	})
+	t.Run("EvolutionOutputCatalog", func(t *testing.T) {
+		s, _ := testStore(t)
+		l := library(t, s)
+		s.config.Authority = &branchAuthority{true}
+		count := s.resetRemoteCallCount()
+		page, err := s.EvolutionOutputCatalog(ctx, testActor, evolution.OutputCatalogQuery{GroupID: "group", Limit: 25})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The library is authorized to be read and to be configured, two calls,
+		// both made with the lock released.
+		assertCount(t, "EvolutionOutputCatalog", 0, count())
+		if len(page.Items) != 1 || page.Items[0].ID != l.ID || !page.Items[0].CanConfigure {
+			t.Fatalf("the page lists %d libraries; want the one that may be configured: %+v", len(page.Items), page.Items)
+		}
+	})
+	t.Run("EvolutionOutputLibrary", func(t *testing.T) {
+		s, _ := testStore(t)
+		l := library(t, s)
+		s.config.Authority = &branchAuthority{true}
+		count := s.resetRemoteCallCount()
+		detail, err := s.EvolutionOutputLibrary(ctx, testActor, evolution.OutputCatalogQuery{GroupID: "group", LibraryID: l.ID, Limit: 25})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The library is authorized to be read and to be configured with the
+		// lock released. Its row, reservations and published version are read
+		// under it.
+		assertCount(t, "EvolutionOutputLibrary", 0, count())
+		if detail.Library.ID != l.ID || !detail.Library.CanConfigure {
+			t.Fatalf("the detail is of %q and may be configured: %v", detail.Library.ID, detail.Library.CanConfigure)
+		}
 	})
 }
 

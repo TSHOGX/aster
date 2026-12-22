@@ -8,7 +8,34 @@ import (
 	"strings"
 )
 
-func (s *Store) outputLibraries(ctx context.Context, a Actor, search string) ([]evolution.OutputLibrary, error) {
+func (s *Store) EvolutionOutputCatalog(ctx context.Context, a Actor, input evolution.OutputCatalogQuery) (evolution.OutputCatalogPage, error) {
+	var result evolution.OutputCatalogPage
+	if input.Validate() != nil || input.LibraryID != "" {
+		return result, ErrInvalid
+	}
+	// The library rows are read under the lock. Each row is then authorized
+	// with the lock released, so a slow identity service delays this request
+	// and no other.
+	s.mu.Lock()
+	candidates, err := s.outputLibraryRows(ctx)
+	s.mu.Unlock()
+	if err != nil {
+		return result, err
+	}
+	items, err := s.visibleOutputLibraries(ctx, a, candidates, input.Search)
+	if err != nil {
+		return result, err
+	}
+	page, err := pageOf(items, Query{Q: input.Search, Cursor: input.Cursor, Limit: input.Limit}, requestDigest("evolution-output", input.GroupID, a), 25)
+	if err != nil {
+		return result, err
+	}
+	return evolution.OutputCatalogPage{Items: page.Items, Next: page.Next, Total: page.Total}, nil
+}
+
+// outputLibraryRows reads every library row for the output catalog. It is
+// called with the lock held.
+func (s *Store) outputLibraryRows(ctx context.Context) ([]evolution.OutputLibrary, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT id,name,profile,archived,evolution_owner_group FROM libraries ORDER BY id")
 	if err != nil {
 		return nil, err
@@ -25,7 +52,15 @@ func (s *Store) outputLibraries(ctx context.Context, a Actor, search string) ([]
 	if err != nil {
 		return nil, err
 	}
+	return candidates, nil
+}
+
+// visibleOutputLibraries keeps the libraries the actor may read and whose name
+// or ID contains the search, and records for each whether the actor may
+// configure it. It is called with the lock released.
+func (s *Store) visibleOutputLibraries(ctx context.Context, a Actor, candidates []evolution.OutputLibrary, search string) ([]evolution.OutputLibrary, error) {
 	result := []evolution.OutputLibrary{}
+	var err error
 	for _, item := range candidates {
 		if err = s.authorizeLibrary(ctx, a, item.ID, "volume.read"); errors.Is(err, ErrAuthority) {
 			continue
@@ -44,42 +79,23 @@ func (s *Store) outputLibraries(ctx context.Context, a Actor, search string) ([]
 	}
 	return result, nil
 }
-func (s *Store) EvolutionOutputCatalog(ctx context.Context, a Actor, input evolution.OutputCatalogQuery) (evolution.OutputCatalogPage, error) {
-	var result evolution.OutputCatalogPage
-	if input.Validate() != nil || input.LibraryID != "" {
-		return result, ErrInvalid
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	items, err := s.outputLibraries(ctx, a, input.Search)
-	if err != nil {
-		return result, err
-	}
-	page, err := pageOf(items, Query{Q: input.Search, Cursor: input.Cursor, Limit: input.Limit}, requestDigest("evolution-output", input.GroupID, a), 25)
-	if err != nil {
-		return result, err
-	}
-	return evolution.OutputCatalogPage{Items: page.Items, Next: page.Next, Total: page.Total}, nil
-}
 func (s *Store) EvolutionOutputLibrary(ctx context.Context, a Actor, input evolution.OutputCatalogQuery) (evolution.OutputLibraryDetail, error) {
 	result := evolution.OutputLibraryDetail{Reservations: []evolution.OutputReservation{}}
 	if input.Validate() != nil || input.LibraryID == "" {
 		return result, ErrInvalid
 	}
+	// Both checks are made with the lock released. The second only reports
+	// whether the page may offer configuration; nothing is written here.
 	if err := s.authorizeLibrary(ctx, a, input.LibraryID, "volume.read"); err != nil {
 		return result, err
 	}
+	canConfigure := s.authorizeLibrary(ctx, a, input.LibraryID, "volume.configure") == nil
 	s.mu.Lock()
 	err := func() error {
 		if err := s.db.QueryRowContext(ctx, "SELECT id,name,profile,archived,evolution_owner_group FROM libraries WHERE id=?", input.LibraryID).Scan(&result.Library.ID, &result.Library.Name, &result.Library.Profile, &result.Library.Archived, &result.Library.OwnerGroup); err != nil {
 			return normalizeDB(err)
 		}
-		err := s.authorizeLibrary(ctx, a, input.LibraryID, "volume.configure")
-		if err == nil {
-			result.Library.CanConfigure = true
-		} else if !errors.Is(err, ErrAuthority) {
-			return err
-		}
+		result.Library.CanConfigure = canConfigure
 		rows, err := s.db.QueryContext(ctx, "SELECT prefix,owner_group_id,binding_id,generation,state FROM evolution_prefix_reservations WHERE library_id=? ORDER BY prefix", input.LibraryID)
 		if err != nil {
 			return err
