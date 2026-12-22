@@ -238,3 +238,25 @@ CREATE UNIQUE INDEX run_result_branch ON run_results(branch_id) WHERE branch_id 
 CREATE TRIGGER immutable_run_result BEFORE UPDATE OF group_id,run_id,library_id,scope,patch,patch_digest,branch_id,commit_id,created_at ON run_results BEGIN SELECT RAISE(ABORT,'immutable run result'); END;
 CREATE TRIGGER terminal_run_result BEFORE UPDATE ON run_results WHEN OLD.state<>'prepared' BEGIN SELECT RAISE(ABORT,'terminal run result'); END;
 CREATE TRIGGER retained_run_result BEFORE DELETE ON run_results BEGIN SELECT RAISE(ABORT,'retain run result lineage'); END;
+
+-- A library's ownership is claimed centrally before the library exists here.
+-- The claim row is written first so a request that is retried after a failed
+-- claim or a crash reclaims the same library ID, instead of creating a second
+-- central owner grant for a library that was never created. It carries the
+-- whole create request, so the library can be completed from the row alone
+-- when the store is next opened.
+--
+-- The state is 'claiming' while the request is between recording the claim
+-- and writing the library, which includes the time it waits on the owner
+-- service. A name with a claim in that state is taken. It is 'refused' when
+-- the owner service refused the claim: the name is free again, and a retry of
+-- the request finds the row and claims the same library ID again. It is
+-- 'claimed' once the library row exists, and 'abandoned' when the store
+-- cannot complete the library, because another library has taken its name.
+CREATE TABLE library_claims(
+ issuer TEXT NOT NULL,subject TEXT NOT NULL,request_id TEXT NOT NULL,
+ library_id TEXT NOT NULL UNIQUE,request BLOB NOT NULL,
+ state TEXT NOT NULL CHECK(state IN('claiming','refused','claimed','abandoned')),
+ created_at INTEGER NOT NULL,
+ PRIMARY KEY(issuer,subject,request_id)
+);

@@ -119,8 +119,9 @@ func TestRemoteCallsUnderTheLockByPath(t *testing.T) {
 		if _, err := s.Create(ctx, testActor, CreateInput{RequestID: "create", Name: "Library"}); err != nil {
 			t.Fatal(err)
 		}
-		// Known: the ownership claim is made inside the write transaction.
-		assertCount(t, "Create", 1, count())
+		// The ownership claim is a remote call made with the lock released.
+		// The library ID it claims is recorded under the lock beforehand.
+		assertCount(t, "Create", 0, count())
 	})
 	t.Run("Libraries", func(t *testing.T) {
 		s, _ := testStore(t)
