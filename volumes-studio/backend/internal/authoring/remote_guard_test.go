@@ -101,14 +101,18 @@ func lockedWord(held bool) string {
 	return "released"
 }
 
-// Each store path that calls a remote dependency is driven once with a
-// dependency that answers, and the guard reports how many of its calls were
-// made under the lock.
+// The store paths changed to call out with the lock released are driven once
+// each with dependencies that answer, and the guard reports how many of
+// their remote calls were made under the lock.
 //
-// The paths marked known are defects with a fix planned, not properties to
-// keep. When one is fixed, set its count to zero; the test then fails if that
-// path regresses. A path listed at zero that calls out under the lock is a new
-// defect.
+// Every one is at zero and must stay there. A store function that takes the
+// lock and then calls out holds the lock for a network round trip, so a slow
+// identity or artifact service stalls every other Studio request.
+//
+// Only the paths that were moved are driven here. The store's other paths
+// that authorize under the lock, such as the catalogs, uploads, reviews and
+// merges, still do so: they are outside this change, and each would be
+// counted here.
 func TestRemoteCallsUnderTheLockByPath(t *testing.T) {
 	ctx := context.Background()
 	t.Run("Create", func(t *testing.T) {
@@ -139,11 +143,9 @@ func TestRemoteCallsUnderTheLockByPath(t *testing.T) {
 		if _, err := s.SubmitRunResult(ctx, scope, patch); err != nil {
 			t.Fatal(err)
 		}
-		// Known: with one artifact in the patch, the lock is held across
-		// three remote calls. For each artifact the authority is re-checked
-		// and the bytes are downloaded; after the last one the authority is
-		// checked once more before the result is recorded.
-		assertCount(t, "SubmitRunResult", 3, count())
+		// The artifacts are transferred and the authority is checked with the
+		// lock released. Under the lock only the fetched files are installed.
+		assertCount(t, "SubmitRunResult", 0, count())
 	})
 }
 

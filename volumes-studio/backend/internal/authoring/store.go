@@ -144,6 +144,9 @@ func Open(ctx context.Context, c Config) (*Store, error) {
 	if err = s.reconcileUploads(ctx); err != nil {
 		return fail(err)
 	}
+	if err = s.reconcileRunResultClaims(ctx); err != nil {
+		return fail(err)
+	}
 	if err = s.reconcileRunResults(ctx); err != nil {
 		return fail(err)
 	}

@@ -212,30 +212,89 @@ func TestMachineResultNoChangeAndConcurrentReplay(t *testing.T) {
 	if err != nil || receipt.State != "no_change" || receipt.BranchID != "" {
 		t.Fatal(receipt, err)
 	}
-	s2, _, scope2, patch2, _, _ := resultFixture(t)
-	var wg sync.WaitGroup
-	results := make(chan evolution.RunResultReceipt, 2)
-	failures := make(chan error, 2)
-	for range 2 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			value, err := s2.SubmitRunResult(ctx, scope2, patch2)
-			results <- value
-			failures <- err
-		}()
+	s2, _, scope2, patch2, _, artifacts2 := resultFixture(t)
+	// Two submissions of one run that overlap. One transfers the artifacts
+	// and records the result; the other finds the run claimed, is reported
+	// busy, and on a retry returns the recorded result.
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	artifacts2.afterRead = func() {
+		once.Do(func() { close(entered) })
+		<-release
 	}
-	wg.Wait()
-	close(results)
-	close(failures)
-	for err := range failures {
-		if err != nil {
-			t.Fatal(err)
-		}
+	finished := make(chan evolution.RunResultReceipt, 1)
+	failed := make(chan error, 1)
+	go func() {
+		value, err := s2.SubmitRunResult(ctx, scope2, patch2)
+		finished <- value
+		failed <- err
+	}()
+	<-entered
+	_, err = s2.SubmitRunResult(ctx, scope2, patch2)
+	if !errors.Is(err, ErrBusy) {
+		t.Fatalf("a submission overlapping another was not reported busy: %v", err)
 	}
-	first := <-results
-	second := <-results
-	if first != second {
-		t.Fatal("concurrent receipt differs")
+	close(release)
+	if err = <-failed; err != nil {
+		t.Fatal(err)
+	}
+	recorded := <-finished
+	again, err := s2.SubmitRunResult(ctx, scope2, patch2)
+	if err != nil || again != recorded {
+		t.Fatalf("a retried submission did not return the recorded result: %+v, %+v, %v", again, recorded, err)
+	}
+}
+
+// A result that leaves every entry as it is installs no file, so it is
+// recorded without reading the artifacts its patch refers to. It is recorded
+// whether the artifact service can be reached or not, and no artifact is
+// asked of it.
+func TestMachineResultNoChangeReadsNoArtifact(t *testing.T) {
+	s, _, scope, patch, authority, artifacts := resultFixture(t)
+	ctx := context.Background()
+	// The first submission creates the file the patch writes. The second
+	// writes the same file with the same content, from the commit the first
+	// one's file is in.
+	first, err := s.SubmitRunResult(ctx, scope, patch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	branch, err := s.Branch(ctx, testActor, scope.Output.LibraryID, first.BranchID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	main, err := s.MainCommit(ctx, testActor, scope.Output.LibraryID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := s.PrepareMerge(ctx, testActor, scope.Output.LibraryID, PrepareInput{"prepare", branch.ID, branch.Head, main.CommitID, 1, ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Review(ctx, testActor, scope.Output.LibraryID, ReviewInput{"review", prepared.Digest, "approve", "verified"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Merge(ctx, testActor, scope.Output.LibraryID, MergeInput{"merge", prepared.Digest, main.CommitID}); err != nil {
+		t.Fatal(err)
+	}
+	accepted, err := s.MainCommit(ctx, testActor, scope.Output.LibraryID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The same patch is submitted as the result of another run, from the
+	// commit that now holds the file.
+	patch.RunID, patch.Fence, patch.Base = "second-run", 4, accepted
+	raw, _ := json.Marshal(patch)
+	scope.RunID, scope.Fence, scope.Base = "second-run", 4, accepted
+	scope.PatchDigest = evolution.Digest(raw)
+	authority.scope = scope
+	// The artifact service is unreachable, and no artifact is asked of it.
+	s.config.RunArtifacts = failingArtifacts{}
+	receipt, err := s.SubmitRunResult(ctx, scope, patch)
+	if err != nil || receipt.State != "no_change" || receipt.BranchID != "" {
+		t.Fatalf("a result that changes nothing was not recorded without the artifact service: %+v, %v", receipt, err)
+	}
+	if artifacts.reads != 1 {
+		t.Fatalf("%d artifacts were read for two submissions, one of which changes nothing; want 1", artifacts.reads)
 	}
 }

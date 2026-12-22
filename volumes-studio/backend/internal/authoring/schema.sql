@@ -260,3 +260,17 @@ CREATE TABLE library_claims(
  created_at INTEGER NOT NULL,
  PRIMARY KEY(issuer,subject,request_id)
 );
+
+-- A run result is claimed while its artifacts are fetched. The fetch is a
+-- network transfer made with the store lock released, so a second submission
+-- of the same run could otherwise begin before the first has recorded
+-- anything. The claim row marks the run as in progress; it is removed when
+-- the result is recorded, and a row left behind by a crash during the fetch
+-- is removed when the store is next opened, because nothing durable has been
+-- written at that point.
+CREATE TABLE run_result_claims(
+ group_id TEXT NOT NULL,
+ run_id TEXT NOT NULL,
+ created_at INTEGER NOT NULL,
+ PRIMARY KEY(group_id,run_id)
+);
