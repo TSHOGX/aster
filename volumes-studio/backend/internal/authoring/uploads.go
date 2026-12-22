@@ -278,9 +278,6 @@ func (s *Store) CompleteUpload(ctx context.Context, a Actor, id string, input Co
 	if err != nil {
 		return result, err
 	}
-	if err = s.authorizeLibrary(ctx, a, u.LibraryID, "volume.author"); err != nil {
-		return result, err
-	}
 	if l.Archived || b.DraftRevision != input.ExpectedRevision {
 		return result, ErrConflict
 	}

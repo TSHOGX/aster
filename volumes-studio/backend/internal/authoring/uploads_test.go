@@ -207,3 +207,36 @@ func TestUploadConcurrencyAndReservations(t *testing.T) {
 		t.Fatal("reservations", used, err)
 	}
 }
+
+// Completing an upload authorizes the actor once, under the lock, right before
+// the completion is written. The same check was made a second time a few
+// reads later, with nothing between them, and held the lock for one more
+// round trip. The count is exact, so that a second check is not added back.
+func TestCompleteUploadAuthorizesOnceAndStillRefusesARevokedActor(t *testing.T) {
+	s, _ := testStore(t)
+	l := library(t, s)
+	data := []byte("abcdef")
+	u := upload(t, s, l.ID, "binary", 1, data)
+	u = chunk(t, s, u.ID, 0, data)
+	count := s.resetRemoteCallCount()
+	if _, err := s.CompleteUpload(context.Background(), testActor, u.ID, CompleteInput{RequestID: "complete", ExpectedRevision: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if got := count(); got != 1 {
+		t.Fatalf("completing an upload made %d remote calls under the store lock, want 1", got)
+	}
+
+	// An actor whose right to author was withdrawn is refused, by the check
+	// that remains.
+	s, _ = testStore(t)
+	l = library(t, s)
+	u = upload(t, s, l.ID, "binary", 1, data)
+	u = chunk(t, s, u.ID, 0, data)
+	s.config.Authority = &branchAuthority{false}
+	if _, err := s.CompleteUpload(context.Background(), testActor, u.ID, CompleteInput{RequestID: "complete", ExpectedRevision: 1}); !errors.Is(err, ErrAuthority) {
+		t.Fatalf("an actor that may not author completed an upload: %v", err)
+	}
+	if current, err := s.Upload(context.Background(), u.ID); err != nil || current.State != "open" {
+		t.Fatalf("a refused completion changed the upload: %+v %v", current, err)
+	}
+}
