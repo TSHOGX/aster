@@ -61,7 +61,7 @@ case "${1:-all}" in
     # in this order; with one, only the named groups, comma-separated. CI
     # runs the modes and the evaluations as two entries of the integration
     # job, each entry paying again for its setup, so a finer split would
-    # shorten the longest entry less than it adds.
+    # shorten the longest entry by less than it adds.
     integration_test() {
       go -C orchestrator test -mod=readonly -tags integration ./internal/producthttp -run "$1" -count=1
     }

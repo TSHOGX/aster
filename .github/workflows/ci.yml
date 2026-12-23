@@ -228,9 +228,9 @@ jobs:
         # Every entry is listed: with a key that has values of its own, the
         # entries added with `include` come besides the ones made from them.
         # The Studio gate runs as two entries, the generation modes and the
-        # evaluations, which take about the same time. Each entry pays again
-        # for its setup, about a quarter of the whole, so a finer split
-        # would shorten the longest entry less than it adds.
+        # evaluations. Each entry pays again for its setup, about a fifth of
+        # the gate, so a finer split would shorten the longest entry by less
+        # than it adds.
         include:
           - gate: evolution-browser
           - gate: studio-integration
