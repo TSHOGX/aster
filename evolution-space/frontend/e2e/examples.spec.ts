@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { collectPageErrors } from "./page-errors";
 import { createHash } from "node:crypto";
 import { origin, settleOverview, provision, login } from "./fixture";
 
@@ -8,7 +9,7 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
     const context = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: variant.locale, viewport: { width: variant.width, height: 900 } });
     const page = await context.newPage();
     const tr = (en: string, zh: string) => variant.locale === "zh-CN" ? zh : en;
-    const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+    const errors = collectPageErrors(page);
     try {
       await login(page, user);
       await settleOverview(page); await page.goto(`/evolution-space/groups/${beta.id}/`);
@@ -72,7 +73,7 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
     const context = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: variant.locale, viewport: { width: variant.width, height: 900 } });
     const page = await context.newPage();
     const tr = (en: string, zh: string) => variant.locale === "zh-CN" ? zh : en;
-    const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+    const errors = collectPageErrors(page);
     const digest = (value: string) => `sha256:${createHash("sha256").update(value).digest("hex")}`;
     try {
       await login(page, user);

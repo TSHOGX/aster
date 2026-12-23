@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { collectPageErrors, layoutNotice } from "./page-errors";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -10,7 +11,7 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
     const page = await context.newPage();
     const zh = variant.locale === "zh-CN";
     const text = (en: string, cn: string) => zh ? cn : en;
-    const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+    const errors = collectPageErrors(page);
     try {
       await login(page, user);
       await settleOverview(page); await page.goto(`/evolution-space/groups/${alpha.id}/?from=deep-link`);
@@ -140,7 +141,7 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
     const { alpha, beta, user, grant } = await provision(admin);
     const context = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: variant.locale, viewport: { width: variant.width, height: 900 } });
     const page = await context.newPage(); const tr = (en: string, zh: string) => variant.locale === "zh-CN" ? zh : en;
-    const errors: string[] = []; page.on("pageerror", error => errors.push(error.message)); page.on("dialog", dialog => dialog.accept());
+    const errors = collectPageErrors(page); page.on("dialog", dialog => dialog.accept());
     try {
       await login(page, user); await settleOverview(page); await page.goto(`/evolution-space/groups/${beta.id}/`);
       await page.getByRole("link", { name: tr("Sign in", "登录"), exact: true }).click();
@@ -302,7 +303,7 @@ for (const variant of [
     const context = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: variant.locale, viewport: { width: variant.width, height: 900 } });
     const page = await context.newPage();
     const tr = (en: string, zh: string) => variant.locale === "zh-CN" ? zh : en;
-    const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+    const errors = collectPageErrors(page);
     try {
       await login(page, user);
       await settleOverview(page); await page.goto(`/evolution-space/groups/${beta.id}/`);
@@ -409,7 +410,7 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
     const context = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: variant.locale, viewport: { width: variant.width, height: 900 } });
     const page = await context.newPage();
     const tr = (en: string, zh: string) => variant.locale === "zh-CN" ? zh : en;
-    const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+    const errors = collectPageErrors(page);
     try {
       await login(page, user);
       await settleOverview(page); await page.goto(`/evolution-space/groups/${beta.id}/`);
@@ -459,7 +460,7 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
     const { beta, user } = await provision(admin);
     const context = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: variant.locale, viewport: { width: variant.width, height: 900 } });
     const page = await context.newPage(); const tr = (en: string, zh: string) => variant.locale === "zh-CN" ? zh : en;
-    const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+    const errors = collectPageErrors(page);
     try {
       await login(page, user); await settleOverview(page); await page.goto(`/evolution-space/groups/${beta.id}/`);
       await page.getByRole("link", { name: tr("Sign in", "登录"), exact: true }).click();
@@ -517,7 +518,7 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
     const { beta, user } = await provision(admin);
     const context = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: variant.locale, viewport: { width: variant.width, height: 900 } });
     const page = await context.newPage(); const tr = (en: string, zh: string) => variant.locale === "zh-CN" ? zh : en;
-    const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+    const errors = collectPageErrors(page);
     try {
       await login(page, user);
       const runs = `/evolution-space/api/v1/groups/${beta.id}/runs`; const root = `${runs}/sensitive-run`;
@@ -606,7 +607,7 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
   const { beta, user, grant } = await provision(admin); await grant(beta.id, "source.read");
   const context = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: variant.locale, viewport: { width: variant.width, height: 900 } });
   const page = await context.newPage(); const tr = (en: string, zh: string) => variant.locale === "zh-CN" ? zh : en;
-  const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+  const errors = collectPageErrors(page);
   try {
    await login(page, user); await settleOverview(page); await page.goto(`/evolution-space/groups/${beta.id}/`);
    await page.getByRole("link", { name: tr("Sign in", "登录"), exact: true }).click();
@@ -657,7 +658,7 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
   const { alpha, beta, user, grant } = await provision(admin);
   const context = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: variant.locale, viewport: { width: variant.width, height: 900 } });
   const page = await context.newPage(); const tr = (en: string, zh: string) => variant.locale === "zh-CN" ? zh : en;
-  const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+  const errors = collectPageErrors(page);
   try {
    await login(page, user); await settleOverview(page); await page.goto(`/evolution-space/groups/${beta.id}/workflows/`);
    await page.getByRole("link", { name: tr("Sign in", "登录"), exact: true }).click();
@@ -738,7 +739,7 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
   const { beta, user } = await provision(admin);
   const context = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: variant.locale, viewport: { width: variant.width, height: 900 } });
   const page = await context.newPage(); const tr = (en: string, zh: string) => variant.locale === "zh-CN" ? zh : en;
-  const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+  const errors = collectPageErrors(page);
   try {
    await login(page, user);
    const root = `/evolution-space/api/v1/groups/${beta.id}/runs/nested`;
@@ -795,7 +796,7 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
   const { beta, user } = await provision(admin);
   const context = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: variant.locale, viewport: { width: variant.width, height: 900 } });
   const page = await context.newPage(); const tr = (en: string, zh: string) => variant.locale === "zh-CN" ? zh : en;
-  const errors: string[] = []; page.on("pageerror", error => errors.push(error.message)); page.on("dialog", dialog => dialog.accept());
+  const errors = collectPageErrors(page); page.on("dialog", dialog => dialog.accept());
   try {
    await login(page, user); await settleOverview(page); await page.goto(`/evolution-space/groups/${beta.id}/`);
    await page.getByRole("link", { name: tr("Sign in", "登录"), exact: true }).click();
@@ -871,7 +872,7 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
     const context = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: variant.locale, viewport: { width: variant.width, height: 900 } });
     const page = await context.newPage();
     const text = (en: string, zh: string) => variant.locale === "zh-CN" ? zh : en;
-    const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+    const errors = collectPageErrors(page);
     const digest = (value: string) => `sha256:${createHash("sha256").update(value).digest("hex")}`;
     const ref = (id: string) => ({ id, revision: 1, digest: digest(id) });
     const profile = { ref: { id: `profile-${crypto.randomUUID()}`, revision: 1 }, dataset: { id: "dataset", group_id: beta.id, digest: digest("dataset"), schema_digest: digest("schema"), grant_id: "grant", policy_revision: 1, size: 4, media_type: "application/json" }, scorer: ref("scorer"), runtime: ref("runtime"), model: ref("model"), tools: [], thresholds: [{ name: "accuracy", unit: "ratio", operator: "gte", value: .9, minimum_samples: 10, minimum_coverage: .8 }], fixed_model_required: true };
@@ -979,7 +980,7 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
   await grant(alpha.id, "workflow.edit");
   const context = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: variant.locale, viewport: { width: variant.width, height: 900 } });
   const page = await context.newPage(); const tr = (en: string, zh: string) => variant.locale === "zh-CN" ? zh : en;
-  const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+  const errors = collectPageErrors(page);
   try {
    await login(page, user); await settleOverview(page); await page.goto(`/evolution-space/groups/${beta.id}/workflows/`);
    await page.getByRole("link", { name: tr("Sign in", "登录"), exact: true }).click();
@@ -1059,7 +1060,7 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
   const { beta, user, grant } = await provision(admin);
   const context = await browser.newContext({baseURL:origin,ignoreHTTPSErrors:true,locale:variant.locale,viewport:{width:variant.width,height:1000}});
   const page = await context.newPage(); const tr=(en:string,zh:string)=>variant.locale==="zh-CN"?zh:en;
-  const errors:string[]=[];page.on("pageerror",error=>errors.push(error.message));
+  const errors = collectPageErrors(page);
   const runsRoot=`/evolution-space/api/v1/groups/${beta.id}/runs`;
   const evaluationsRoot=`/evolution-space/api/v1/groups/${beta.id}/evaluations`;
   let failRuns=false,failEvaluations=false;
@@ -1264,7 +1265,7 @@ for (const width of [1440, 390]) test(`graph canvas edits layout without changin
   const page = await context.newPage();
   // React Flow observes canvas size; WebKit reports a deferred resize notice
   // as a page error. It is not an application failure.
-  const errors: string[] = []; page.on("pageerror", error => { if (!error.message.startsWith("ResizeObserver loop")) errors.push(error.message); });
+  const errors = collectPageErrors(page, layoutNotice);
   try {
     await login(page, user);
     await page.context().addInitScript(() => localStorage.setItem("evolution-space:canvas-view", "graph"));
