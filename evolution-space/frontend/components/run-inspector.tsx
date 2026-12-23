@@ -66,7 +66,7 @@ function Inspector({ group, run }: { group: string; run: string }) {
     let current: Run | undefined;
     try {
       const response = await fetch(root, options);
-      if (!response.ok) throw new Error();
+      if (!response.ok) throw new APIError(response.status);
       const next = await response.json() as Run;
       if (controller.signal.aborted) return;
       current = next;
