@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"aster/contracts/volumemanifest"
+	"volume-studio/backend/internal/history"
 )
 
 // Workbench queries use the current cursor and ordering contracts.
@@ -142,6 +143,13 @@ func (s *Store) summaries(ctx context.Context, library string, visible map[strin
 	if err != nil {
 		return nil, err
 	}
+	// The repository of a library is opened once and the heads of its branches
+	// are read together. A commit is read once: branches made from one commit
+	// and not committed since share its head, and the workbench lists every
+	// branch of every library.
+	repos := map[string]*history.Repository{}
+	heads := map[string]map[string]string{}
+	snapshots := map[string]history.Snapshot{}
 	for _, b := range branches {
 		if visible != nil && !visible[b.library] {
 			continue
@@ -150,17 +158,26 @@ func (s *Store) summaries(ctx context.Context, library string, visible map[strin
 		if err != nil {
 			return nil, err
 		}
-		repo, err := s.historyRepository(ctx, b.library)
+		repo, ok := repos[b.library]
+		if !ok {
+			if repo, err = s.historyRepository(ctx, b.library); err != nil {
+				return nil, err
+			}
+			if heads[b.library], err = repo.Heads(ctx, "refs/heads"); err != nil {
+				return nil, err
+			}
+			repos[b.library] = repo
+		}
+		head, err := history.HeadOf(heads[b.library], "refs/heads/"+b.id)
 		if err != nil {
 			return nil, err
 		}
-		head, err := repo.Head(ctx, "refs/heads/"+b.id)
-		if err != nil {
-			return nil, err
-		}
-		snapshot, err := repo.Snapshot(ctx, head)
-		if err != nil {
-			return nil, err
+		snapshot, ok := snapshots[head]
+		if !ok {
+			if snapshot, err = repo.Snapshot(ctx, head); err != nil {
+				return nil, err
+			}
+			snapshots[head] = snapshot
 		}
 		counts[b.library] += len(compareEntries(snapshot.Entries, draft))
 	}

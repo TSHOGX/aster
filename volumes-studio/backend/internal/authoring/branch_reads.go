@@ -302,15 +302,8 @@ func (s *Store) Branches(ctx context.Context, a Actor, library, after string) (B
 	if err != nil {
 		return page, err
 	}
-	repo, err := s.historyRepository(ctx, library)
-	if err != nil {
+	if err := s.branchHeads(ctx, library, page.Branches); err != nil {
 		return page, err
-	}
-	for i := range page.Branches {
-		page.Branches[i].Head, err = repo.Head(ctx, "refs/heads/"+page.Branches[i].ID)
-		if err != nil {
-			return page, err
-		}
 	}
 	return page, nil
 }

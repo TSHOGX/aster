@@ -67,6 +67,31 @@ func (s *Store) branch(ctx context.Context, library, id string) (Branch, error) 
 	return b, err
 }
 
+// branchHeads fills in the head of each branch. The heads are read with one
+// call for the page: a call per branch kept the store lock for as long as
+// there were branches to read.
+func (s *Store) branchHeads(ctx context.Context, library string, page []Branch) error {
+	if len(page) == 0 {
+		return nil
+	}
+	repo, err := s.historyRepository(ctx, library)
+	if err != nil {
+		return err
+	}
+	heads, err := repo.Heads(ctx, "refs/heads")
+	if err != nil {
+		return err
+	}
+	for i := range page {
+		// A branch of the page that has no ref is a fault, as it was when each
+		// head was read alone.
+		if page[i].Head, err = history.HeadOf(heads, "refs/heads/"+page[i].ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // CreateBranch copies an exact immutable snapshot into isolated saved draft state.
 // Main is never represented as a mutable draft branch.
 func (s *Store) CreateBranch(ctx context.Context, a Actor, library string, input CreateBranchInput) (Branch, error) {
