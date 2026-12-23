@@ -44,8 +44,15 @@ test("composition pages pin heads and recover failed or denied continuations", a
   await post(`/branches/${later.id}/commits`, {expected_head:later.head,expected_revision:2,message:"Later branch"});
   const reads: string[]=[];
   page.on("request", request => {if(request.url().includes("/head-diff?")) reads.push(request.url());});
-  await page.goto(`/volumes-studio/libraries/${library.id}?branch=${selected.id}&view=review`);
+  // The review reads the first page of the diff of the selected branch before it
+  // shows anything; this returns a promise for the answer to that read, to be
+  // awaited after an action that makes the review read it again.
+  const answeredDiff = () => page.waitForResponse(response => response.url().includes(`/branches/${selected.id}/head-diff?`) && response.request().method() === "GET");
   const review = page.getByRole("region", {name:"Integration review",exact:true});
+  // Reload makes the review read the diff again; the promise resolves once that read is answered.
+  const reloadReview = () => { const diff = answeredDiff(); return review.getByRole("button", {name:"Reload integration review",exact:true}).click().then(() => diff); };
+  await page.goto(`/volumes-studio/libraries/${library.id}?branch=${selected.id}&view=review`);
+  await answeredDiff();
   const composition = review.getByRole("region", {name:"Compose selected changes",exact:true});
   await expect(composition).toContainText("Showing 200 of 201 committed paths.");
   expect(reads).toHaveLength(1); // Catalog discovery does not fetch every branch tree.
@@ -58,7 +65,7 @@ test("composition pages pin heads and recover failed or denied continuations", a
   await expect(review.getByRole("alert")).toBeVisible();
   await page.unroute(continuation);
   await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
-  await review.getByRole("button", {name:"Reload integration review",exact:true}).click();
+  await reloadReview();
   await expect(composition).toContainText("Showing 200 of 201 committed paths.");
   await expect(composition.getByRole("checkbox", {checked:true})).toHaveCount(0);
 
@@ -69,7 +76,7 @@ test("composition pages pin heads and recover failed or denied continuations", a
   await composition.getByRole("button", {name:"More committed paths",exact:true}).click();
   expect((await stale).status()).toBe(409); await expect(composition).toHaveCount(0);
   await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
-  await review.getByRole("button", {name:"Reload integration review",exact:true}).click();
+  await reloadReview();
   await expect(composition).toContainText("Showing 200 of 202 committed paths.");
   await expect(composition).toContainText(advanced.commit_id);
   // The background branch refresh can land the advanced head after this reload
@@ -112,7 +119,7 @@ test("composition pages pin heads and recover failed or denied continuations", a
   await expect(review.getByRole("list",{name:"Composition selection result",exact:true})).toHaveCount(0);
   await grant("volume.read","allow",2);
   await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
-  await review.getByRole("button",{name:"Reload integration review",exact:true}).click();
+  await reloadReview();
   await expect(review.getByRole("list",{name:"Composition selection result",exact:true})).toContainText("entry-200.txt");
   expect(errors).toEqual([]);
 });
