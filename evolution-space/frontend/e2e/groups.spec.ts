@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Route } from "@playwright/test";
 import { collectPageErrors, layoutNotice } from "./page-errors";
 import fs from "node:fs";
 import path from "node:path";
@@ -607,6 +607,24 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
       release(); await finished; await expect(download).toHaveCount(0);
       await expect(page.getByRole("heading", { name: tr("Execution debugger", "执行调试器"), exact: true })).toHaveCount(0);
       status = 200; await page.getByRole("button", { name: tr("Retry", "重试"), exact: true }).click(); await expect(download).toBeVisible();
+      // A page that opens the run while its evidence is refused has no
+      // earlier read to keep. The run was read and its evidence was not,
+      // as when a source permission is withdrawn: the message names the
+      // evidence. The routes above are on the first page, so this one
+      // answers a second page: the run itself, then a refusal below it.
+      const runPath = `${runs}/sensitive-run`;
+      const answer = (route: Route) => {
+        const runRead = new URL(route.request().url()).pathname === runPath;
+        return route.fulfill({ status: runRead ? 200 : 403, contentType: "application/json", body: JSON.stringify(runRead ? run : { error: "denied" }) });
+      };
+      const below = (url: URL) => url.pathname === runPath || url.pathname.startsWith(`${runPath}/`);
+      await context.route(below, answer);
+      const denied = await context.newPage();
+      try {
+        await denied.goto(`/evolution-space/groups/${beta.id}/runs/sensitive-run`);
+        await expect(denied.getByText(tr("Run evidence is unavailable. Retry or check source access.", "运行证据不可用，请重试或检查源访问权限。"), { exact: true })).toBeVisible();
+        await expect(denied.getByText("sensitive-prompt", { exact: true })).toHaveCount(0);
+      } finally { await denied.close(); await context.unroute(below, answer); }
       await page.screenshot({ path: info.outputPath("run-evidence-recovered.png"), fullPage: true });
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true); expect(errors).toEqual([]);
     } finally { await context.close(); }
@@ -803,7 +821,7 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
    // The server says the evidence may no longer be read: it leaves the screen.
    await readSelected(403);
    await expect(page.getByText("exact nested prompt", { exact: true })).toHaveCount(0);
-   await expect(page.getByText(variant.locale === "zh-CN" ? /^(运行证据不可用|无法获取运行详情)/ : /^Run (evidence|detail) is unavailable\./)).toBeVisible();
+   await expect(page.getByText(tr("Run evidence is unavailable. Retry or check source access.", "运行证据不可用，请重试或检查源访问权限。"), { exact: true })).toBeVisible();
    // The selected attempt was not retained: it leaves the screen as well.
    await readSelected(200); await expect(summary).toBeFocused();
    await readSelected(404);
