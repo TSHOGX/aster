@@ -144,6 +144,7 @@ test("maximal transcript traversal retains bounded pages and both directions", a
     await scroll.evaluate((node) => {
       node.scrollTop = (node.scrollHeight - node.clientHeight) / 2;
     });
+    // Let the jump to the middle settle before sampling begins.
     await page.waitForTimeout(300);
     await scroll.evaluate((node) => {
       const feedback: number[] = [],
@@ -166,6 +167,7 @@ test("maximal transcript traversal retains bounded pages and both directions", a
     await scroll.hover();
     for (let sample = 0; sample < 30; sample++) {
       await page.mouse.wheel(0, sample % 2 ? -180 : 180);
+      // Spacing of the thirty sampled wheel events.
       await page.waitForTimeout(100);
     }
     const profile = await cdp.send("Profiler.stop");

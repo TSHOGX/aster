@@ -59,6 +59,7 @@ for (const name of [
     if (await readiness.count())
       await expect(readiness).toHaveAttribute("data-preview-phase", "ready");
     const complete = performance.now() - start;
+    // Keep profiling after the document is visible: layout and late tasks.
     await page.waitForTimeout(500);
     const profile = await cdp.send("Profiler.stop");
     const metrics = await cdp.send("Performance.getMetrics");

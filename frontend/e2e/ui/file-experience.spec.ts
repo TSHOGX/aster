@@ -24,6 +24,9 @@ for (const [path, body] of [
     } else if (path.endsWith("csv") || path.endsWith("tsv")) {
       await expect(page.locator(".delimited-preview table")).toContainText("42");
     } else if (path.endsWith("md")) await expect(page.locator(".file-markdown h1")).toHaveText("Preview heading");
+    // A time in which the preview settles. The count of the reads of the
+    // content that follows is the baseline: it is compared after the switch
+    // to source and back, and a preview that shows again must not read again.
     await page.waitForTimeout(300);
     const reads = f.calls.filter(c=>c.path.endsWith("/files/content") && c.method==="GET").length;
     const source = group.getByRole("button", {name:"Source",exact:true});
@@ -102,6 +105,7 @@ for (const width of [390,1600]) for (const theme of ["light","dark"] as const)
       await button.click();
       await expect(button).toHaveAttribute("aria-pressed","true");
     }
+    // Let the view switch settle before the screenshot.
     await page.waitForTimeout(150);
     await page.screenshot({path:test.info().outputPath("file-view.png")});
   });

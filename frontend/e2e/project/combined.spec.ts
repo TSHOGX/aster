@@ -133,6 +133,7 @@ test("browser reading and edit state survive streaming load and gated owner upda
     }
     // Separate post-ready windows from the preceding active/transition traffic.
     // PTYs and sibling schedules remain alive, but selected resources are quiet.
+    // Let the traffic of the owner update settle before the idle baseline.
     await page.waitForTimeout(2000);
     const heavyBefore = heavyReads, headsBefore = headReads;
     const initialURLs = await page.evaluate(() => Reflect.get(window, "combinedURLCreates") as number);
@@ -140,6 +141,7 @@ test("browser reading and edit state survive streaming load and gated owner upda
     const idleStart = Date.now(), idle: unknown[] = [];
     report.idle = idle;
     for (const seconds of [60, 120]) {
+      // The idle windows themselves; the delay is what is measured.
       await page.waitForTimeout(Math.max(0, idleStart + seconds * 1000 - Date.now()));
       const sameNode = await page.evaluate(() => Reflect.get(window, "combinedPreviewNode") === document.querySelector(".source-editor"));
       const urls = await page.evaluate(() => Reflect.get(window, "combinedURLCreates") as number);

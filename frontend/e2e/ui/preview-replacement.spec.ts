@@ -114,10 +114,13 @@ for (const ext of ["pptx"]) {
           ),
         path,
       );
-    await page.waitForTimeout(300);
+    // The file is read three times before its preview settles, the last time
+    // by the watch. The baseline is taken after that read is answered.
+    await expect.poll(() => reads).toBe(3);
     const before = reads;
     await emit();
     await expect.poll(() => reads).toBeGreaterThan(before);
+    // A time in which a write with the same bytes must not load a new frame.
     await page.waitForTimeout(300);
     expect(frameLoads).toBe(1);
     body = readFileSync(

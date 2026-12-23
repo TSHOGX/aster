@@ -76,6 +76,7 @@ for (const size of [8 * 1024, 16 * 1024, 64 * 1024, 256 * 1024, 1024 * 1024]) {
       .click();
     await readingReady(page, text);
     const complete = performance.now() - start;
+    // Keep profiling after the first visible line: the rest of the render.
     await page.waitForTimeout(250);
     const profile = await cdp.send("Profiler.stop");
     await cdp.send("HeapProfiler.collectGarbage");

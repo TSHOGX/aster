@@ -42,9 +42,10 @@ test("search results stay bounded and do not depend on the tree's current page",
     return route.fulfill({json:{entries:Array.from({length:Math.min(100,230-start)},(_,i)=>file(`result-${String(start+i).padStart(3,"0")}.xlsx`)),next:start+100<230?String(start+100):undefined}});
   });
   await page.goto("/?project=battery&session=analysis");
+  // The panel asks for its first listing when it is opened.
+  const listing = page.waitForResponse((response) => response.url().includes("/api/projects/battery/files?") && response.request().method() === "GET");
   await page.getByRole("button",{name:"File preview",exact:true}).click();
-  // Let the initial watch attachment validation finish before moving pages.
-  await page.waitForTimeout(300);
+  await listing;
   await page.locator(".virtual-file-tree").evaluate(node => { node.scrollTop = node.scrollHeight; });
   await expect(page.locator('[data-file-path="result-100.xlsx"]')).toBeVisible();
   const input=page.getByRole("searchbox",{name:"Search files"});
@@ -75,7 +76,9 @@ test("changing a query aborts the prior traversal and ignores its late result",a
   await page.goto("/?project=battery&session=analysis");
   await page.getByRole("button",{name:"File preview",exact:true}).click();
   await expect(page.getByRole("button",{name:"table.xlsx",exact:true})).toBeVisible();
-  await page.waitForTimeout(300); // Initial watch validation is a separate consumer.
+  // Let the first traversal start before the second query replaces it: a
+  // search waits 250 ms after its query, and both are typed within that time.
+  await page.waitForTimeout(300);
   hold=true;
   const input=page.getByRole("searchbox",{name:"Search files"});
   try {
@@ -95,8 +98,11 @@ test("a file change marks results for refresh without dropping the current match
   const entries=[file("one.html")];
   await page.route("**/api/projects/battery/files?**",route=>route.fulfill({json:{entries}}));
   await page.goto("/?project=battery&session=analysis");
+  // The panel asks for its first listing when it is opened. It is answered
+  // before the search below, which is then the only requester of listings.
+  const listing = page.waitForResponse((response) => response.url().includes("/api/projects/battery/files?") && response.request().method() === "GET");
   await page.getByRole("button",{name:"File preview",exact:true}).click();
-  await page.waitForTimeout(300);
+  await listing;
   await page.getByRole("searchbox",{name:"Search files"}).fill("html");
   const results=page.getByRole("region",{name:"File search results"});
   await expect(results.locator(".file-search-row")).toHaveCount(1);
