@@ -48,10 +48,12 @@ func TestRemoteDependenciesAreReachedOnlyThroughTheStore(t *testing.T) {
 // lock and then calls out holds the lock for a network round trip, so a slow
 // identity or artifact service stalls every other Studio request.
 //
-// The paths moved in this change are driven here. Four paths that write,
-// Chunk, CancelUpload, CompleteUpload and Merge, still authorize under the
-// lock: there the check stands right before the write it guards. They are
-// outside this change, and each would be counted here.
+// The paths moved in this change are driven here, the uploads among them.
+// An upload write authorizes before it takes the lock. Which library an
+// upload belongs to and who owns it are fixed when it is created, so the
+// answer holds under the lock, where the upload's state is read again.
+// Merge still authorizes its reviewers under the lock and is not driven
+// here: it would be counted.
 func TestRemoteCallsUnderTheLockByPath(t *testing.T) {
 	ctx := context.Background()
 	t.Run("Create", func(t *testing.T) {
@@ -118,6 +120,39 @@ func TestRemoteCallsUnderTheLockByPath(t *testing.T) {
 		if detail.Library.ID != l.ID || !detail.Library.CanConfigure {
 			t.Fatalf("the detail is of %q and may be configured: %v", detail.Library.ID, detail.Library.CanConfigure)
 		}
+	})
+	t.Run("Chunk", func(t *testing.T) {
+		s, _ := testStore(t)
+		l := library(t, s)
+		data := []byte("hello")
+		u := upload(t, s, l.ID, "chunked", 1, data)
+		count := s.resetRemoteCallCount()
+		if _, err := s.Chunk(ctx, testActor, u.ID, 0, data, digestBytes(data)); err != nil {
+			t.Fatal(err)
+		}
+		assertCount(t, "Chunk", 0, count())
+	})
+	t.Run("CompleteUpload", func(t *testing.T) {
+		s, _ := testStore(t)
+		l := library(t, s)
+		data := []byte("hello")
+		u := upload(t, s, l.ID, "completed", 1, data)
+		u = chunk(t, s, u.ID, 0, data)
+		count := s.resetRemoteCallCount()
+		if _, err := s.CompleteUpload(ctx, testActor, u.ID, CompleteInput{RequestID: "complete", ExpectedRevision: 1}); err != nil {
+			t.Fatal(err)
+		}
+		assertCount(t, "CompleteUpload", 0, count())
+	})
+	t.Run("CancelUpload", func(t *testing.T) {
+		s, _ := testStore(t)
+		l := library(t, s)
+		u := upload(t, s, l.ID, "cancelled", 1, []byte("hello"))
+		count := s.resetRemoteCallCount()
+		if err := s.CancelUpload(ctx, testActor, u.ID, "cancel"); err != nil {
+			t.Fatal(err)
+		}
+		assertCount(t, "CancelUpload", 0, count())
 	})
 }
 
