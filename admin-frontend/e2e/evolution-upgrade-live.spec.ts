@@ -1,12 +1,13 @@
 import { expect, test } from "@playwright/test";
 import { chooseValue } from "./picker";
+import { collectPageErrors } from "./page-errors";
 import { spaceZH as ZH } from "../../evolution-space/frontend/lib/i18n-catalog";
 
 test("native workflow authoring, testing, publication and selected group activation", async ({ page, context, baseURL }, info) => {
   const chinese = process.env.ADMIN_EVOLUTION_LOCALE?.startsWith("zh");
   const tr = (en: string, zh: string) => chinese ? zh : en;
   const admin = (text: string) => chinese ? ZH[text] || text : text;
-  const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+  const errors = collectPageErrors(page);
   // Drive the ordered node list; the graph canvas has dedicated coverage.
   await context.addInitScript(() => localStorage.setItem("evolution-space:canvas-view", "list"));
   await context.addCookies([{ name: "project_login", value: process.env.ADMIN_EVOLUTION_TOKEN!, url: baseURL!, secure: true, httpOnly: true, sameSite: "Lax" }]);

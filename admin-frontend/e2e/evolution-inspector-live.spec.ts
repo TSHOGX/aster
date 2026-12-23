@@ -1,11 +1,12 @@
 import { expect, test } from "@playwright/test";
+import { collectPageErrors } from "./page-errors";
 
 type Attempt = { call: { id: string; instance: string; number: number }; state: string; reused_from?: { run_id: string; checkpoint_id: string; attempt_id: string } };
 
 test("native checkpoint experiment, comparison and connection recovery", async ({ page, context, baseURL }, info) => {
   const chinese = process.env.ADMIN_EVOLUTION_LOCALE?.startsWith("zh");
   const tr = (en: string, zh: string) => chinese ? zh : en;
-  const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+  const errors = collectPageErrors(page);
   await context.addCookies([{ name: "project_login", value: process.env.ADMIN_EVOLUTION_TOKEN!, url: baseURL!, secure: true, httpOnly: true, sameSite: "Lax" }]);
   const sourceID = process.env.ADMIN_EVOLUTION_SOURCE_RUN!;
   const root = "/evolution-space/api/v1/groups/standard-users/runs/";

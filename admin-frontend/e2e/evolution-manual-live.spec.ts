@@ -1,5 +1,6 @@
 import { expect,test } from "@playwright/test";
 import { spaceZH as ZH } from "../../evolution-space/frontend/lib/i18n-catalog";
+import { collectPageErrors } from "./page-errors";
 test("ordinary operator starts exact manual batch with automation off",async({page:admin,browser,baseURL},info)=>{
  const tr=(text:string)=>process.env.ADMIN_EVOLUTION_LOCALE?.startsWith("zh")?ZH[text]||text:text;
  await admin.context().addCookies([{name:"project_login",value:process.env.ADMIN_EVOLUTION_TOKEN!,url:baseURL!,secure:true,httpOnly:true,sameSite:"Lax"}]);
@@ -9,7 +10,7 @@ test("ordinary operator starts exact manual batch with automation off",async({pa
  expect((await admin.request.post("/api/admin/studio-grants",{headers:{Origin:baseURL!},data:{request_id:crypto.randomUUID(),kind:"account",subject_id:user.user.id,library_id:"aster-shared-assets",action:"volume.read",effect:"allow",expected_revision:0}})).ok()).toBe(true);
  const context=await browser.newContext({baseURL,ignoreHTTPSErrors:true,locale:process.env.ADMIN_EVOLUTION_LOCALE||"en-US",viewport:{width:Number(process.env.ADMIN_EVOLUTION_WIDTH||390),height:1000}});
  try{
-  const page=await context.newPage();const errors:string[]=[];page.on("pageerror",error=>errors.push(error.message));page.on("dialog",dialog=>dialog.accept());
+  const page=await context.newPage();const errors=collectPageErrors(page);page.on("dialog",dialog=>dialog.accept());
   expect((await page.request.post("/api/auth/login",{headers:{Origin:baseURL!},data:{username:user.user.username,password:user.temporary_password}})).ok()).toBe(true);
   expect((await page.request.post("/api/auth/password/setup",{headers:{Origin:baseURL!},data:{new_password:"permanent-operator-password"}})).ok()).toBe(true);
   let lose=true;const requests:string[]=[];
