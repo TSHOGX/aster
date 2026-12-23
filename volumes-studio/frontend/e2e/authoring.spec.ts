@@ -1,5 +1,6 @@
 import { test, expect, Page } from "@playwright/test";
 import { createHash } from "node:crypto";
+import { collectPageErrors } from "./page-errors";
 const origin = "https://127.0.0.1:18443";
 test.beforeEach(async ({ page }) => {
   page.on("dialog", (dialog) => {
@@ -93,8 +94,7 @@ function libraryID(page: Page) {
 test("central login, multi-tab edit, publish, immutable version and logout", async ({
   page,
 }) => {
-  const errors: string[] = [];
-  page.on("pageerror", e => { if (!e.message.endsWith("due to access control checks.")) errors.push(e.message); });
+  const errors = collectPageErrors(page);
   await signIn(page);
   await createLibrary(page, "Research handbook " + Date.now());
   await createFile(page, "readme.md");
@@ -642,8 +642,7 @@ test("image zoom uses native pixels and Markdown rejects remote images", async (
 test("expanding an unrelated folder preserves the tree scroll and editor", async ({
   page,
 }) => {
-  const errors: string[] = [];
-  page.on("pageerror", error => { if (!error.message.endsWith("due to access control checks.")) errors.push(error.message); });
+  const errors = collectPageErrors(page);
   await signIn(page);
   await createLibrary(page, "Stable folders " + Date.now());
   await createFile(page, "selected.md");
@@ -757,8 +756,7 @@ test("filled actions retain contrast in toolbars and dialogs across appearances"
 });
 
 test("language changes keep Studio unsaved content, selection, and confirmation choices", async ({ page }, info) => {
-  const errors: string[] = [];
-  page.on("pageerror", error => { if (!error.message.endsWith("due to access control checks.")) errors.push(error.message); });
+  const errors = collectPageErrors(page);
   await signIn(page);
   await createLibrary(page, `Bilingual library ${Date.now()}`);
   await createFile(page, "English Name.md");

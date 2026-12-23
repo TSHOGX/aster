@@ -1,11 +1,12 @@
 import { test, expect } from "@playwright/test";
 import { createHash } from "node:crypto";
+import { collectPageErrors } from "./page-errors";
 const origin = "https://127.0.0.1:18443";
 const digest = (data: Buffer) => `sha256:${createHash("sha256").update(data).digest("hex")}`;
 
 for (const width of [390, 1440]) test(`draft comparison preserves generic content and clears unavailable evidence at ${width}px`, async ({ page }) => {
   await page.setViewportSize({ width, height: 1000 });
-  const errors: string[] = []; page.on("pageerror", error => { if (!error.message.endsWith("due to access control checks.")) errors.push(error.message); });
+  const errors = collectPageErrors(page);
   expect((await page.request.post("/api/auth/login", { headers: { Origin: origin }, data: { username: "studio-admin", password: "browser-fixture-password" } })).ok()).toBe(true);
   const account = await (await page.request.get("/api/auth/session")).json();
   const language = async (value: string, rendered = true) => {

@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { collectPageErrors } from "./page-errors";
 test.use({ viewport: process.env.STUDIO_NARROW === "1" ? { width: 390, height: 844 } : { width: 1440, height: 1000 } });
 const origin = "https://127.0.0.1:18443";
 test("branch creation and selection use real scoped authority", async ({ page }) => {
@@ -151,7 +152,7 @@ test("non-admin experts enter with scoped grants and cannot create or merge libr
 
 for (const width of [390, 1440]) test(`browser composes selected paths and later accepts deferred work at ${width}px`, async ({ page }) => {
   await page.setViewportSize({ width, height: 1000 });
-  const errors: string[] = []; page.on("pageerror", error => { if (!error.message.endsWith("due to access control checks.")) errors.push(error.message); });
+  const errors = collectPageErrors(page);
   const login = await page.request.post(`${origin}/api/auth/login`, { headers: { Origin: origin }, data: { username: "studio-admin", password: "browser-fixture-password" } });
   expect(login.ok()).toBeTruthy();
   await page.goto("/volumes-studio/");
