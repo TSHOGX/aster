@@ -451,6 +451,66 @@ test("file menus, changes, dark theme and responsive workspace", async ({
   ).toBe(true);
 });
 
+test("the file tree keeps its rows across a save and reads a closed folder again when it is opened", async ({
+  page,
+}) => {
+  const errors = collectPageErrors(page);
+  const studio = await signIn(page);
+  await createLibrary(page, "Tree across saves " + Date.now());
+  const root = branchRoot(page);
+  // Changes the draft as a request of the test, as another tab would: each
+  // call reads the revision and the head of the branch before it writes.
+  const change = async (action: "draft/text" | "draft/structure", data: Record<string, unknown>) => {
+    const branch = await (await page.request.get(root)).json();
+    const changed = await page.request.post(`${root}/${action}`, {
+      headers: studio.headers,
+      data: { request_id: crypto.randomUUID(), expected_revision: branch.draft_revision, expected_head: branch.head, ...data },
+    });
+    expect(changed.status(), await changed.text()).toBe(200);
+  };
+  await change("draft/structure", { action: "mkdir", path: "docs" });
+  await change("draft/text", { path: "root.md", text: "root\n" });
+  await change("draft/text", { path: "docs/first.md", text: "first\n" });
+  await page.reload();
+  const second = page.getByRole("button", { name: "Open docs/second.md", exact: true });
+  const first = page.getByRole("button", { name: "Open docs/first.md", exact: true });
+  const docs = page.getByRole("button", { name: "Open docs", exact: true });
+  await expect(docs).toBeVisible();
+  await docs.click();
+  await expect(first).toBeVisible();
+  await docs.click();
+  await expect(first).toBeHidden();
+  await page.getByRole("button", { name: "Open root.md", exact: true }).click();
+  await editorText(page, "root.md", "root, saved from the page\n");
+  // The tree reads its folders again at the revision a save brings. The read
+  // of that revision is held, to see what the tree shows until it answers.
+  const before = await (await page.request.get(root)).json();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let arrived = false;
+  await page.route("**/draft/tree?*", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get("revision") !== String(before.draft_revision + 1)) return route.continue();
+    arrived = true;
+    await held;
+    return route.continue();
+  });
+  await page.getByRole("button", { name: "Save file", exact: true }).click();
+  await expect.poll(() => arrived).toBe(true);
+  // The rows stay while the folders are read again: the tree is not empty.
+  await expect(page.getByRole("button", { name: "Open root.md", exact: true })).toBeVisible();
+  release();
+  await page.unroute("**/draft/tree*");
+  await expect(page.getByRole("button", { name: "Save file", exact: true })).toBeDisabled();
+  await change("draft/text", { path: "docs/second.md", text: "second\n" });
+  // The page reads the branch every five seconds and shows the revision it
+  // read. The wait is longer than that interval, so the read is not missed.
+  await expect(page.getByText(`Draft · revision ${before.draft_revision + 2}`, { exact: true })).toBeVisible({ timeout: 15000 });
+  await docs.click();
+  // The folder was closed when its listing changed, so it is read when it is opened.
+  await expect(second).toBeVisible();
+  expect(errors).toEqual([]);
+});
 test("unavailable recovery storage leaves editing and saved-file closing usable", async ({
   page,
 }) => {
