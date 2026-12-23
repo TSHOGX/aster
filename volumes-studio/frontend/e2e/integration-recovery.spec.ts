@@ -1,31 +1,15 @@
 import { test, expect } from "@playwright/test";
 import { collectPageErrors } from "./page-errors";
-const origin = "https://127.0.0.1:18443";
+import { openStudio } from "./fixture";
 
 for (const width of [390, 1440]) test(`integration operations retain exact requests across reload at ${width}px`, async ({ page }) => {
   await page.setViewportSize({ width, height: 1000 });
   page.on("dialog", dialog => dialog.accept());
   const errors = collectPageErrors(page);
-  expect((await page.request.post("/api/auth/login", { headers: { Origin: origin }, data: { username: "studio-admin", password: "browser-fixture-password" } })).ok()).toBe(true);
-  const account = await (await page.request.get("/api/auth/session")).json();
-  const language = async (value: string, rendered = true) => {
-    const previous = await (await page.request.get("/api/me/preferences")).json();
-    expect((await page.request.patch("/api/me/preferences", { headers: { Origin: origin }, data: { expected_revision: previous.revision, language: value } })).ok()).toBe(true);
-    if (rendered) {
-      await page.evaluate(id => window.dispatchEvent(new StorageEvent("storage", { key: `account-appearance:${id}` })), account.id);
-      await expect(page.locator("html")).toHaveAttribute("lang", value === "zh" ? "zh-Hans" : "en");
-    }
-  };
+  const studio = await openStudio(page);
+  const { session, headers, grant, language } = studio;
   await language("en", false);
-  await page.goto("/volumes-studio/"); await page.getByRole("link", { name: "Sign in", exact: true }).click();
-  const session = await (await page.request.get("/volumes-studio/api/v1/session")).json();
-  const headers = { Origin: origin, "X-CSRF-Token": session.csrf };
-  const created = await page.request.post("/volumes-studio/api/v1/libraries", { headers, data: { request_id: crypto.randomUUID(), name: `Retention ${crypto.randomUUID()}` } });
-  expect(created.ok()).toBe(true); const library = await created.json();
-  const grant = async (action: string, effect: string, revision: number) => {
-    const response = await page.request.post("/api/admin/studio-grants", { headers: { Origin: origin }, data: { request_id: crypto.randomUUID(), kind: "account", subject_id: session.subject, library_id: library.id, action, effect, expected_revision: revision } });
-    expect(response.ok(), await response.text()).toBe(true);
-  };
+  const library = await studio.library(`Retention ${crypto.randomUUID()}`);
   // Creating a library grants its creator every Studio action.
   const root = `/volumes-studio/api/v1/libraries/${library.id}`;
   const get = async (suffix: string) => { const response = await page.request.get(root + suffix); expect(response.ok(), await response.text()).toBe(true); return response.json(); };
@@ -98,13 +82,13 @@ for (const width of [390, 1440]) test(`integration operations retain exact reque
   expect(digest).not.toBe(preparedDigest);
   await review.getByLabel("Review rationale", { exact: true }).fill("Exact reviewed rationale");
   const approval = await lostOperation("/integrations/reviews", () => review.getByRole("button", { name: "Approve integration", exact: true }).press("Enter"), async () => {
-    await grant("volume.read", "deny", 1);
+    await grant("volume.read", "deny", 1, library);
     await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
     await review.getByRole("button", { name: "Reload integration review", exact: true }).click();
     await expect(review).not.toContainText("Exact reviewed rationale");
     await expect(recover).toHaveCount(0);
     expect((await page.request.get(`${root}/integrations/${encodeURIComponent(digest)}`)).status()).toBe(403);
-    await grant("volume.read", "allow", 2);
+    await grant("volume.read", "allow", 2, library);
   });
   expect(approval.rationale).toBe("Exact reviewed rationale");
   const reviewed = await get(`/integrations/${encodeURIComponent(digest)}`);

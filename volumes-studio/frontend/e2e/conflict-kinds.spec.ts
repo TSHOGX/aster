@@ -1,20 +1,16 @@
 import { test, expect } from "@playwright/test";
 import { createHash } from "node:crypto";
 import { collectPageErrors } from "./page-errors";
-const origin = "https://127.0.0.1:18443";
+import { openStudio } from "./fixture";
 const digest = (data: Buffer) => `sha256:${createHash("sha256").update(data).digest("hex")}`;
 
 for (const width of [390, 1440]) test(`binary oversized and structural conflict choices preserve exact content at ${width}px`, async ({ page }) => {
   await page.setViewportSize({ width, height: 1000 });
   const errors = collectPageErrors(page);
-  expect((await page.request.post("/api/auth/login", { headers: { Origin: origin }, data: { username: "studio-admin", password: "browser-fixture-password" } })).ok()).toBe(true);
-  const previous = await (await page.request.get("/api/me/preferences")).json();
-  expect((await page.request.patch("/api/me/preferences", { headers: { Origin: origin }, data: { expected_revision: previous.revision, language: "en" } })).ok()).toBe(true);
-  await page.goto("/volumes-studio/"); await page.getByRole("link", { name: "Sign in", exact: true }).click();
-  const session = await (await page.request.get("/volumes-studio/api/v1/session")).json();
-  const headers = { Origin: origin, "X-CSRF-Token": session.csrf };
-  const created = await page.request.post("/volumes-studio/api/v1/libraries", { headers, data: { request_id: crypto.randomUUID(), name: `Conflict kinds ${crypto.randomUUID()}` } });
-  expect(created.ok()).toBe(true); const library = await created.json();
+  const studio = await openStudio(page);
+  const { session, headers, grant, language } = studio;
+  await language("en", false);
+  const library = await studio.library(`Conflict kinds ${crypto.randomUUID()}`);
   // Creating a library grants its creator every Studio action; no self-grant is needed.
   const root = `/volumes-studio/api/v1/libraries/${library.id}`;
   const get = async (suffix: string) => { const response = await page.request.get(root + suffix); expect(response.ok(), await response.text()).toBe(true); return response.json(); };
@@ -130,13 +126,6 @@ for (const width of [390, 1440]) test(`binary oversized and structural conflict 
     await conflicts.getByRole("button", { name: "Save resolution", exact: true }).click();
     await expect(conflicts.getByText("Unsaved resolution is retained in this tab.", { exact: true })).toHaveCount(0);
   }
-  const account = await (await page.request.get("/api/auth/session")).json();
-  const language = async (value: string) => {
-    const prior = await (await page.request.get("/api/me/preferences")).json();
-    expect((await page.request.patch("/api/me/preferences", { headers: { Origin: origin }, data: { expected_revision: prior.revision, language: value } })).ok()).toBe(true);
-    await page.evaluate(id => window.dispatchEvent(new StorageEvent("storage", { key: `account-appearance:${id}` })), account.id);
-    await expect(page.locator("html")).toHaveAttribute("lang", value === "zh" ? "zh-Hans" : "en");
-  };
   await expect(conflicts.getByRole("button", { name: "binary.bin", exact: true })).toBeEnabled();
   await conflicts.getByRole("button", { name: "binary.bin", exact: true }).press("Enter");
   await language("zh");
@@ -172,14 +161,13 @@ for (const width of [390, 1440]) test(`binary oversized and structural conflict 
   await review.getByRole("button", { name: "Reload integration review", exact: true }).click();
   await review.getByRole("button", { name: "changed: binary.bin", exact: true }).click();
   await expect(integrated).toContainText("Binary file: text preview unavailable.");
-  const access = async (effect: string, revision: number) => expect((await page.request.post("/api/admin/studio-grants", { headers: { Origin: origin }, data: { request_id: crypto.randomUUID(), kind: "account", subject_id: session.subject, library_id: library.id, action: "volume.read", effect, expected_revision: revision } })).ok()).toBe(true);
-  await access("deny", 1);
+  await grant("volume.read", "deny", 1, library);
   await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
   await review.getByRole("button", { name: "Reload integration review", exact: true }).click();
   await expect(review.getByRole("alert")).toContainText("Integration evidence is unavailable.");
   await expect(integrated).toHaveCount(0); await expect(review.getByRole("button", { name: "Approve integration", exact: true })).toHaveCount(0);
   expect(new URL(page.url()).searchParams.get("integration")).toBe(integrationDigest);
-  await access("allow", 2);
+  await grant("volume.read", "allow", 2, library);
   await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
   await review.getByRole("button", { name: "Reload integration review", exact: true }).click();
   await review.getByRole("button", { name: "changed: binary.bin", exact: true }).click();

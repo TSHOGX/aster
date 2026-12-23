@@ -1,24 +1,16 @@
 import { test, expect, Page } from "@playwright/test";
 import { createHash } from "node:crypto";
 import { collectPageErrors } from "./page-errors";
-const origin = "https://127.0.0.1:18443";
+import { openStudio, origin, type Studio } from "./fixture";
 test.beforeEach(async ({ page }) => {
   page.on("dialog", (dialog) => {
     if (dialog.type() === "beforeunload") void dialog.accept();
     else throw new Error(`Unexpected browser dialog: ${dialog.type()}`);
   });
 });
-async function signIn(page: Page) {
-  const response = await page.request.post(`${origin}/api/auth/login`, {
-    headers: { Origin: origin },
-    data: { username: "studio-admin", password: "browser-fixture-password" },
-  });
-  expect(response.ok()).toBeTruthy();
-  await page.goto("/volumes-studio/");
-  await page.getByRole("link", { name: "Sign in", exact: true }).click();
-  await expect(
-    page.getByRole("button", { name: "New library", exact: true }),
-  ).toBeVisible();
+// Signs the page in with the account of the test and returns what the fixture offers.
+function signIn(page: Page): Promise<Studio> {
+  return openStudio(page);
 }
 async function createLibrary(page: Page, name: string) {
   await page.getByRole("button", { name: "New library", exact: true }).click();
@@ -757,16 +749,12 @@ test("filled actions retain contrast in toolbars and dialogs across appearances"
 
 test("language changes keep Studio unsaved content, selection, and confirmation choices", async ({ page }, info) => {
   const errors = collectPageErrors(page);
-  await signIn(page);
+  const { language } = await signIn(page);
   await createLibrary(page, `Bilingual library ${Date.now()}`);
   await createFile(page, "English Name.md");
   const editor = await editorText(page, "English Name.md", "# Unsaved bilingual content");
   await editor.press("ControlOrMeta+End");
-  const current = await page.request.get("/api/me/preferences").then(response => response.json());
-  const changed = await page.request.patch("/api/me/preferences", { headers: { Origin: origin }, data: { expected_revision: current.revision, language: "zh" } });
-  expect(changed.ok()).toBeTruthy();
-  const account = await page.request.get("/api/auth/session").then(response => response.json());
-  await page.evaluate(id => window.dispatchEvent(new StorageEvent("storage", { key: `account-appearance:${id}` })), account.id);
+  await language("zh");
   await expect(page.getByRole("textbox", { name: "English Name.md 的内容", exact: true })).toContainText("# Unsaved bilingual content");
   await expect(page.locator("html")).toHaveAttribute("lang", "zh-Hans");
   await page.screenshot({ path: info.outputPath("studio-zh-dirty.png") });
@@ -784,10 +772,7 @@ test("language changes keep Studio unsaved content, selection, and confirmation 
   await expect(page.getByRole("status").filter({hasText:"已提交保存的修订"})).toBeVisible();
   await page.reload();
   await expect(page.getByRole("link", { name: "库", exact: true })).toBeVisible();
-  const saved = await page.request.get("/api/me/preferences").then(response => response.json());
-  const reset = await page.request.patch("/api/me/preferences", { headers: { Origin: origin }, data: { expected_revision: saved.revision, language: "en" } });
-  expect(reset.ok()).toBeTruthy();
-  await page.evaluate(id => window.dispatchEvent(new StorageEvent("storage", { key: `account-appearance:${id}` })), account.id);
+  await language("en");
   await expect(page.getByRole("link", { name: "Libraries", exact: true })).toBeVisible();
   expect(errors).toEqual([]);
 });
@@ -831,15 +816,7 @@ test("rename waits for an in-flight save without an unsaved confirmation",async(
 
 for (const width of [390, 1440]) test(`bilingual shared-assets controls and validation preserve publication edits at ${width}px`, async ({ page }, info) => {
   await page.setViewportSize({ width, height: 900 });
-  await signIn(page);
-  const account = await page.request.get("/api/auth/session").then(response => response.json());
-  const language = async (value: "en" | "zh") => {
-    const saved = await page.request.get("/api/me/preferences").then(response => response.json());
-    const reply = await page.request.patch("/api/me/preferences", { headers: { Origin: origin }, data: { expected_revision: saved.revision, language: value } });
-    expect(reply.ok()).toBeTruthy();
-    await page.evaluate(id => window.dispatchEvent(new StorageEvent("storage", { key: `account-appearance:${id}` })), account.id);
-    await expect(page.locator("html")).toHaveAttribute("lang", value === "zh" ? "zh-Hans" : "en");
-  };
+  const { language } = await signIn(page);
   try {
     await page.getByRole("button", { name: "New library", exact: true }).click();
     const name = `English context ${Date.now()}`;

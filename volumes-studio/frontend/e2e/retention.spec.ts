@@ -1,30 +1,14 @@
 import { test, expect } from "@playwright/test";
 import { collectPageErrors } from "./page-errors";
-const origin = "https://127.0.0.1:18443";
+import { openStudio } from "./fixture";
 
 for (const width of [390, 1440]) test(`version retention review and original lifecycle recovery at ${width}px`, async ({ page }) => {
   await page.setViewportSize({ width, height: 1000 });
   const errors = collectPageErrors(page);
-  expect((await page.request.post("/api/auth/login", { headers: { Origin: origin }, data: { username: "studio-admin", password: "browser-fixture-password" } })).ok()).toBe(true);
-  const account = await (await page.request.get("/api/auth/session")).json();
-  const language = async (value: string, rendered = true) => {
-    const previous = await (await page.request.get("/api/me/preferences")).json();
-    expect((await page.request.patch("/api/me/preferences", { headers: { Origin: origin }, data: { expected_revision: previous.revision, language: value } })).ok()).toBe(true);
-    if (rendered) {
-      await page.evaluate(id => window.dispatchEvent(new StorageEvent("storage", { key: `account-appearance:${id}` })), account.id);
-      await expect(page.locator("html")).toHaveAttribute("lang", value === "zh" ? "zh-Hans" : "en");
-    }
-  };
+  const studio = await openStudio(page);
+  const { session, headers, grant, language } = studio;
   await language("en", false);
-  await page.goto("/volumes-studio/"); await page.getByRole("link", { name: "Sign in", exact: true }).click();
-  const session = await (await page.request.get("/volumes-studio/api/v1/session")).json();
-  const headers = { Origin: origin, "X-CSRF-Token": session.csrf };
-  const created = await page.request.post("/volumes-studio/api/v1/libraries", { headers, data: { request_id: crypto.randomUUID(), name: `Retention ${crypto.randomUUID()}` } });
-  expect(created.ok()).toBe(true); const library = await created.json();
-  const grant = async (action: string, effect: string, revision: number) => {
-    const response = await page.request.post("/api/admin/studio-grants", { headers: { Origin: origin }, data: { request_id: crypto.randomUUID(), kind: "account", subject_id: session.subject, library_id: library.id, action, effect, expected_revision: revision } });
-    expect(response.ok(), await response.text()).toBe(true);
-  };
+  const library = await studio.library(`Retention ${crypto.randomUUID()}`);
   // Creating a library grants its creator every Studio action.
   const root = `/volumes-studio/api/v1/libraries/${library.id}`;
   const get = async (suffix: string) => { const response = await page.request.get(root + suffix); expect(response.ok(), await response.text()).toBe(true); return response.json(); };
@@ -102,12 +86,12 @@ for (const width of [390, 1440]) test(`version retention review and original lif
   const draft = await page.request.get(`${root}/branches/${branch.id}/draft/content?path=lesson.md&revision=2`);
   expect(draft.ok()).toBe(true); expect(await draft.text()).toBe(content);
 
-  await grant("volume.read", "deny", 1);
+  await grant("volume.read", "deny", 1, library);
   // A background refresh may notice the denial first and close the details.
   await detail.getByRole("button", { name: "Reload version details", exact: true }).click({ timeout: 5000 }).catch(() => {});
   await expect(page.getByText("Private release note", { exact: true })).toHaveCount(0);
   expect((await page.request.get(`${root}/versions/${version.id}/retention`)).status()).toBe(403);
-  await grant("volume.read", "allow", 2);
+  await grant("volume.read", "allow", 2, library);
   // WebKit reports a fetch cancelled by reload as a page error; let reads settle first.
   await page.waitForLoadState("networkidle"); await page.reload(); await expect(detail).toContainText("Source retired.");
   expect(errors).toEqual([]);

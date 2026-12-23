@@ -1,17 +1,13 @@
 import {test,expect} from "@playwright/test";
 import { collectPageErrors } from "./page-errors";
-const origin="https://127.0.0.1:18443";
+import { openStudio } from "./fixture";
 for(const width of [390,1440])test(`reviewed inverse draft survives lost creation response at ${width}px`,async({page},info)=>{
  await page.setViewportSize({width,height:1000});
  const errors=collectPageErrors(page);page.on("dialog",dialog=>dialog.accept());
- expect((await page.request.post("/api/auth/login",{headers:{Origin:origin},data:{username:"studio-admin",password:"browser-fixture-password"}})).ok()).toBe(true);
- const account=await(await page.request.get("/api/auth/session")).json();
- const language=async(value:string,rendered=true)=>{const previous=await(await page.request.get("/api/me/preferences")).json();expect((await page.request.patch("/api/me/preferences",{headers:{Origin:origin},data:{expected_revision:previous.revision,language:value}})).ok()).toBe(true);if(rendered){await page.evaluate(id=>window.dispatchEvent(new StorageEvent("storage",{key:`account-appearance:${id}`})),account.id);await expect(page.locator("html")).toHaveAttribute("lang",value==="zh"?"zh-Hans":"en");}};
+ const studio=await openStudio(page);
+ const {session,headers,grant,language}=studio;
  await language("en",false);
- await page.goto("/volumes-studio/");await page.getByRole("link",{name:"Sign in",exact:true}).click();
- const session=await(await page.request.get("/volumes-studio/api/v1/session")).json();const headers={Origin:origin,"X-CSRF-Token":session.csrf};
- const created=await page.request.post("/volumes-studio/api/v1/libraries",{headers,data:{request_id:crypto.randomUUID(),name:`Revert ${crypto.randomUUID()}`}});expect(created.ok()).toBe(true);const library=await created.json();
- const grant=async(action:string,effect:string,revision:number)=>{const r=await page.request.post("/api/admin/studio-grants",{headers:{Origin:origin},data:{request_id:crypto.randomUUID(),kind:"account",subject_id:session.subject,library_id:library.id,action,effect,expected_revision:revision}});expect(r.ok(),await r.text()).toBe(true);};
+ const library=await studio.library(`Revert ${crypto.randomUUID()}`);
  // Creating a library grants its creator every Studio action.
  const root=`/volumes-studio/api/v1/libraries/${library.id}`;
  const get=async(path:string)=>{const r=await page.request.get(root+path);expect(r.ok(),await r.text()).toBe(true);return r.json();};
@@ -53,10 +49,10 @@ for(const width of [390,1440])test(`reviewed inverse draft survives lost creatio
  expect(inverse!.head).toBe(target.commit_id);expect(inverse!.initial_base).toBe(target.commit_id);
  expect((await get("/main")).commit_id).toBe(current.accepted_commit);
  await page.unroute(`**${root}/branches/revert`);
- await grant("volume.read","deny",1);await page.reload();
+ await grant("volume.read","deny",1,library);await page.reload();
  await expect(history.getByRole("alert").first()).toBeVisible();
  await expect(revert.getByRole("button",{name:"Recover revert creation",exact:true})).toHaveCount(0);
- await grant("volume.read","allow",2);await page.reload();
+ await grant("volume.read","allow",2,library);await page.reload();
  await expect(revert.getByRole("button",{name:"Recover revert creation",exact:true})).toBeEnabled();
  await page.route(`**${root}/branches/revert`,async route=>{bodies.push(route.request().postData()!);await route.continue();});
  await page.waitForLoadState("networkidle");
