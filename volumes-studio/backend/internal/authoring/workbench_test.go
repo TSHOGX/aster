@@ -1,11 +1,60 @@
 package authoring
 
 import (
+	"aster/contracts/evolution"
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"testing"
 )
+
+// libraryAuthority allows the actions of one library and refuses the others.
+type libraryAuthority struct{ library string }
+
+func (a *libraryAuthority) Authorize(_ context.Context, r evolution.AccessRequest) (evolution.AccessDecision, error) {
+	return evolution.AccessDecision{Allowed: a.library == "" || r.LibraryID == a.library, PolicyRevision: 1}, nil
+}
+
+func TestWorkbenchCatalogListsOnlyLibrariesTheActorMayRead(t *testing.T) {
+	s, _ := testStore(t)
+	ctx := context.Background()
+	shown := library(t, s)
+	hidden, err := s.Create(ctx, testActor, CreateInput{RequestID: "create-hidden", Name: "Hidden"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.config.Authority = &libraryAuthority{library: shown.ID}
+	page, err := s.WorkbenchCatalog(ctx, testActor, Query{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The library that is refused is neither listed nor counted.
+	if len(page.Items) != 1 || page.Items[0].ID != shown.ID || page.Total != 1 {
+		t.Fatalf("the catalog lists %d of %d libraries; want only %s and not %s: %+v", len(page.Items), page.Total, shown.ID, hidden.ID, page.Items)
+	}
+}
+
+// authorityThatTakesTheLock is asked while the catalog should not hold the
+// store lock, so it can take the lock here without waiting.
+type authorityThatTakesTheLock struct{ store *Store }
+
+func (a *authorityThatTakesTheLock) Authorize(_ context.Context, _ evolution.AccessRequest) (evolution.AccessDecision, error) {
+	if !a.store.mu.TryLock() {
+		return evolution.AccessDecision{}, errors.New("the catalog holds the store lock while it asks the authority")
+	}
+	a.store.mu.Unlock()
+	return evolution.AccessDecision{Allowed: true, PolicyRevision: 1}, nil
+}
+
+func TestWorkbenchCatalogDoesNotHoldTheLockWhileItAsksTheAuthority(t *testing.T) {
+	s, _ := testStore(t)
+	library(t, s)
+	s.config.Authority = &authorityThatTakesTheLock{store: s}
+	if _, err := s.WorkbenchCatalog(context.Background(), testActor, Query{}); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestWorkbenchCatalogSearchAndCursor(t *testing.T) {
 	s, _ := testStore(t)

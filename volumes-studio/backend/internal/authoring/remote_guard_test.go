@@ -48,12 +48,27 @@ func TestRemoteDependenciesAreReachedOnlyThroughTheStore(t *testing.T) {
 // lock and then calls out holds the lock for a network round trip, so a slow
 // identity or artifact service stalls every other Studio request.
 //
-// The paths moved in this change are driven here, the uploads among them.
-// An upload write authorizes before it takes the lock. Which library an
-// upload belongs to and who owns it are fixed when it is created, so the
-// answer holds under the lock, where the upload's state is read again.
-// Merge still authorizes its reviewers under the lock and is not driven
-// here: it would be counted.
+// The paths that call out with the lock released are driven here, the
+// uploads and the catalog among them. An upload write authorizes before it
+// takes the lock. Which library an upload belongs to and who owns it are
+// fixed when it is created, so the answer holds under the lock, where the
+// upload's state is read again.
+//
+// Three paths still call out under the lock and are not driven here; each
+// would be counted. Of the twelve places that take a remote dependency in
+// this package, the other nine run with the lock released.
+//   - Integration, Review and Merge call evaluationCheckPassed, which asks
+//     the evaluation service to confirm the grant of an evaluation that
+//     passed. Whether the service still answers that grant is not held by
+//     the store lock: it can change while a request waits. Review and Merge
+//     write, so each confirms the grant under the lock, as it does the rest
+//     of what its write depends on. Integration is a read; it could confirm
+//     before the lock, at the cost of a page that shows an evaluation as
+//     passed a moment after the service stopped answering for it.
+//   - Merge also authorizes each reviewer. The approvals that still stand
+//     are counted together with the list of reviews and the merge policy,
+//     which both change, so the count is taken under the lock.
+
 func TestRemoteCallsUnderTheLockByPath(t *testing.T) {
 	ctx := context.Background()
 	t.Run("Create", func(t *testing.T) {
@@ -77,6 +92,22 @@ func TestRemoteCallsUnderTheLockByPath(t *testing.T) {
 		}
 		// Libraries authorizes row by row, but with the lock released.
 		assertCount(t, "Libraries", 0, count())
+	})
+	t.Run("WorkbenchCatalog", func(t *testing.T) {
+		s, _ := testStore(t)
+		library(t, s)
+		s.config.Authority = &branchAuthority{true}
+		count := s.resetRemoteCallCount()
+		page, err := s.WorkbenchCatalog(ctx, testActor, Query{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The library is authorized to be read with the lock released. Its
+		// summaries are read under it.
+		assertCount(t, "WorkbenchCatalog", 0, count())
+		if len(page.Items) != 1 {
+			t.Fatalf("the page lists %d libraries; want the one the actor may read", len(page.Items))
+		}
 	})
 	t.Run("SubmitRunResult", func(t *testing.T) {
 		s, _, scope, patch, _, _ := resultFixture(t)
