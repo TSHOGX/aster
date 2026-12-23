@@ -13,6 +13,7 @@ case "${1:-all}" in
     npm --prefix evolution-space/frontend run lint
     npm --prefix evolution-space/frontend run build
     npm --prefix evolution-space/frontend run typecheck
+    npm --prefix evolution-space/frontend test
     ;;
   evolution-space-browser)
     # Optional second argument selects one Playwright project (browser).
