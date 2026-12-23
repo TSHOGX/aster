@@ -5,7 +5,7 @@ import { message, useT } from "../lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import type { Branch } from "../lib/branches";
 import { applyBranchSelection } from "../lib/branch-selection";
-import { api, Library, requestID, Version } from "../lib/api";
+import { APIError, api, Library, requestID, Version } from "../lib/api";
 import { Page, query, relativeTime } from "../lib/workbench";
 import { Menu, Modal, Picker } from "./ui";
 import { useStudio } from "./studio-provider";
@@ -108,6 +108,7 @@ export function VersionPicker({
     </>
   );
 }
+const unavailable = "Versions are unavailable. Retry or check Volume access.";
 export function Versions({
   library,
   onInspect,
@@ -123,11 +124,20 @@ export function Versions({
     [status, setStatus] = useState("all"),
     [page, setPage] = useState<Page<Version> | null>(null),
     [selected, setSelected] = useState<string | null>(null),
-    [error, setError] = useState("");
+    [error, setError] = useState(""),
+    // Set when a read fails and something read earlier is still shown.
+    [stale, setStale] = useState(false),
+    // Changed to ask for a read of the list now.
+    [refreshRevision, setRefreshRevision] = useState(0);
   const loadedCount = useRef(50);
-  useEffect(() => {
-    loadedCount.current = Math.max(50, page?.items.length || 0);
-  }, [page]);
+  // Read by the timers, which run outside a render: the filters the list on
+  // the screen was read with, or null when there is none. It is written where
+  // a read puts its list on the screen or takes it off, so that it does not
+  // say the filters of the page before the list read with them has arrived.
+  const shownFor = useRef<string | null>(null);
+  // Puts the list of a read on the screen, with the filters it was read with.
+  const show = (filters: string, value: Page<Version>) => { shownFor.current = filters; setPage(value); };
+  useEffect(() => { loadedCount.current = Math.max(50, page?.items.length || 0); }, [page]);
   const params = query({ mode: "workbench", q, status });
   const root = `/libraries/${library.id}`;
   function selectDetails(id: string | null) {
@@ -136,6 +146,16 @@ export function Versions({
     if (id) url.searchParams.set("version_details", id); else url.searchParams.delete("version_details");
     history.replaceState(null, "", url);
   }
+  // What a failed read leaves on the screen. The list is dropped only when
+  // the server says it is gone or may no longer be read, or when it was read
+  // with other filters than the page shows: that list does not answer what is
+  // asked for now. Any other failure keeps what is on the screen, marked as
+  // possibly out of date, until a read succeeds.
+  const failed = (cause: unknown, filters: string) => {
+    const refused = cause instanceof APIError && [401, 403, 404, 410].includes(cause.status);
+    if (!refused && shownFor.current === filters) { setError(""); setStale(true); return; }
+    shownFor.current = null; setPage(null); setSelected(null); setError(refused ? String(cause) : unavailable); setStale(false);
+  };
   useEffect(() => {
     const restore = () => setSelected(new URL(location.href).searchParams.get("version_details"));
     restore();
@@ -148,16 +168,14 @@ export function Versions({
       void api<Page<Version>>(`${root}/versions?${params}`, {
         signal: abort.signal,
       })
-        .then(value => { if (!abort.signal.aborted) { setPage(value); setError(""); } })
-        .catch((e) => {
-          if (!abort.signal.aborted) { setPage(null); setSelected(null); setError(String(e)); }
-        });
+        .then(value => { if (!abort.signal.aborted) { show(params, value); setError(""); setStale(false); } })
+        .catch((e) => { if (!abort.signal.aborted) failed(e, params); });
     }, 150);
     return () => {
       clearTimeout(timer);
       abort.abort();
     };
-  }, [root, params, studio.model.epoch]);
+  }, [root, params, studio.model.epoch, refreshRevision]);
   useEffect(() => {
     const abort = new AbortController();
     let busy = false;
@@ -176,9 +194,9 @@ export function Versions({
           );
           items.push(...p.items);
         }
-        if (!abort.signal.aborted) { setPage({ ...p, items }); setError(""); }
+        if (!abort.signal.aborted) { show(params, { ...p, items }); setError(""); setStale(false); }
       } catch (e) {
-        if (!abort.signal.aborted) { setPage(null); setSelected(null); setError(String(e)); }
+        if (!abort.signal.aborted) failed(e, params);
       } finally {
         busy = false;
       }
@@ -191,7 +209,10 @@ export function Versions({
       abort.abort();
       document.removeEventListener("visibilitychange", visible);
     };
-  }, [root, params]);
+    // Refresh runs this effect again, which drops a read that is in flight:
+    // one that failed after the read of the Refresh succeeded would mark the
+    // list as out of date again.
+  }, [root, params, refreshRevision]);
   async function action(v: Version, action: string) {
     try {
       const titles: Record<string, string> = { branch: "Create branch from version", retry: "Retry version", cancel: "Cancel version" };
@@ -301,6 +322,10 @@ export function Versions({
           />
         </div>
       </div>
+      {stale && <p className="notice" role="status">
+        <span>{tr("What is shown may be out of date. It is refreshed automatically, or use Refresh.")}</span>
+        <button onClick={() => setRefreshRevision(value => value + 1)}>{tr("Refresh")}</button>
+      </p>}
       {error && (
         <p className="notice error" role="alert">
           {tr(error)}

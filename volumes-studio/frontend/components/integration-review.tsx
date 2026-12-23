@@ -34,6 +34,9 @@ export function IntegrationReview({ branch }: { branch: Branch }) {
   const [note, setNote] = useState("");
   const [tokens,setTokens]=useState("10000"),[cost,setCost]=useState("1000000"),[timeout,setTimeoutSeconds]=useState("60");
   const [release, setRelease] = useState<Version>();
+  // Set when a read of the publishing release failed and the release last read
+  // is still shown. The poll goes on; a read that succeeds clears it.
+  const [stale, setStale] = useState(false);
   const [composition, setComposition] = useState<CompositionOption[]>([]);
   const [compositionNext, setCompositionNext] = useState("");
   const [compositionLoading, setCompositionLoading] = useState(true);
@@ -49,7 +52,7 @@ export function IntegrationReview({ branch }: { branch: Branch }) {
   const operationLabels: Record<IntegrationAction, string> = { prepare: "Prepare integration", compose: "Prepare selected composition", review: "Review rationale", merge: "Merge approved integration", evaluation: "Request evaluation", publish: "Publish accepted commit" };
   const unavailable = "Integration evidence is unavailable. Reload or check Volume access.";
   const hideEvidence = (preserveWorkspace = false) => {
-    evidenceRevision.current++; setRecoveryReady(false);
+    evidenceRevision.current++; setRecoveryReady(false); setStale(false);
     setView(undefined); setChanges([]); setNext(""); setFile(undefined); setComposition([]); setCompositionNext(""); setRelease(undefined); if (!preserveWorkspace) { setConflicts([]); setWorkspace(""); }
   };
   const beginRead = () => { readRequest.current?.abort(); const abort = new AbortController(); readRequest.current = abort; return abort; };
@@ -137,10 +140,31 @@ export function IntegrationReview({ branch }: { branch: Branch }) {
   useEffect(() => {
     if (!release || !["pending", "validating"].includes(release.state)) return;
     const abort = new AbortController();
-    const timer = setTimeout(() => {
-      void api<Version>(`${root}/versions/${encodeURIComponent(release.id)}`, { signal: abort.signal }).then(value => { if (!abort.signal.aborted) setRelease(value); }).catch(() => { if (!abort.signal.aborted) { hideEvidence(); setError(unavailable); } });
-    }, 2000);
-    return () => { clearTimeout(timer); abort.abort(); };
+    let timer = 0;
+    // A poll that fails keeps what is on the screen and is tried again on the
+    // next tick. The evidence is dropped only when the server says the release
+    // is gone or may no longer be read.
+    // One read is in flight at a time: a tick or the return to the tab waits
+    // for it, so that no later state is replaced by an earlier one.
+    let busy = false;
+    const poll = () => {
+      if (busy) return;
+      busy = true;
+      void api<Version>(`${root}/versions/${encodeURIComponent(release.id)}`, { signal: abort.signal })
+        .then(value => { if (!abort.signal.aborted) { setRelease(value); setStale(false); } })
+        .catch((cause: unknown) => {
+          if (abort.signal.aborted) return;
+          if (cause instanceof APIError && [401, 403, 404, 410].includes(cause.status)) { hideEvidence(); setError(unavailable); }
+          else setStale(true);
+        })
+        .finally(() => { busy = false; });
+    };
+    // A hidden tab is not polled; it is read when the tab is shown again.
+    const schedule = () => { timer = window.setTimeout(() => { timer = 0; if (!document.hidden) poll(); schedule(); }, 2000); };
+    schedule();
+    const shown = () => { if (!document.hidden) poll(); };
+    document.addEventListener("visibilitychange", shown);
+    return () => { clearTimeout(timer); abort.abort(); document.removeEventListener("visibilitychange", shown); };
   }, [release, root]);
   const publish = async () => {
     if (!view?.accepted_commit) return;
@@ -372,8 +396,10 @@ export function IntegrationReview({ branch }: { branch: Branch }) {
         <p>{tr("Acceptance is complete. Publishing creates a version; it does not deploy to Projects.")}</p>
         <label>{tr("Version label")} <input value={label} disabled={mutationBlocked} onChange={event => setLabel(event.target.value)} /></label>
         <label>{tr("Release note")} <textarea value={note} disabled={mutationBlocked} onChange={event => setNote(event.target.value)} /></label>
-        <button disabled={mutationBlocked || !label.trim()} onClick={() => void run(publish)}>{tr("Publish accepted commit")}</button>
-        {release && <p role="status">{release.label}: {tr(release.state)}{release.error ? ` · ${tr(release.error)}` : ""}</p>}
+        {/* A publication of this commit is under way, or its state could not be
+            confirmed: another one is not started until the state is read. */}
+        <button disabled={mutationBlocked || !label.trim() || (["pending", "validating"].includes(release?.state ?? "") || !!stale)} onClick={() => void run(publish)}>{tr("Publish accepted commit")}</button>
+        {release && <p role="status">{release.label}: {tr(release.state)}{release.error ? ` · ${tr(release.error)}` : ""}{stale && ` · ${tr("This state may be out of date. It is refreshed automatically.")}`}</p>}
       </section>}
       {view.acceptance === "not_accepted" && <>
         <label>{tr("Review rationale")} <textarea value={rationale} onChange={event => setRationale(event.target.value)} disabled={mutationBlocked} /></label>
