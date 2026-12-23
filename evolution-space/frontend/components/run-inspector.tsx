@@ -148,14 +148,20 @@ function Inspector({ group, run }: { group: string; run: string }) {
       const status = failure instanceof APIError ? failure.status : 0;
       // Evidence already shown is dropped only when the server says it is
       // gone or may no longer be read. For any other failure it stays on
-      // screen, marked stale, until a later read replaces it. The message
-      // for a withdrawn access is the one the browser suite looks for.
+      // screen, marked stale, until a later read replaces it.
       const gone = status === 410, forbidden = status === 403;
       if (gone || forbidden) { resetEventPages(); clearEvidence(); }
       // The run shown is the one this read fetched, or else the one shown
-      // before. Only withdrawn access drops it, together with its evidence.
+      // before. Only a run that was refused drops it, together with its evidence.
       if (forbidden && !current) setValue(undefined); else if (current) setValue(current);
-      setError(gone ? "Run evidence has expired. Retained run metadata is still available." : forbidden ? (completeShown ? "Run evidence is unavailable. Retry or check source access." : "Run detail is unavailable. Retry or check group access.") : completeShown ? "Run evidence could not be refreshed. Showing the last successful read." : "Run detail is unavailable. Retry or check group access.");
+      // Each message names what is missing. When the server refuses the
+      // evidence, the run was read and its evidence was not; when it refuses
+      // the run, neither was. Any other failure that leaves on the screen what
+      // an earlier read brought says that it could not be refreshed.
+      const detail = "Run detail is unavailable. Retry or check group access.";
+      setError(gone ? "Run evidence has expired. Retained run metadata is still available."
+        : forbidden ? (current ? "Run evidence is unavailable. Retry or check source access." : detail)
+        : completeShown ? "Run evidence could not be refreshed. Showing the last successful read." : detail);
       setStale(!gone && !forbidden);
     } finally { if (activeRead.current === controller) activeRead.current = null; }
   }, [root, group, clearEvidence, resetEventPages]);
