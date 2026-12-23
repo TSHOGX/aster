@@ -1,6 +1,7 @@
 import { test, expect, Page } from "@playwright/test";
 import { createHash } from "node:crypto";
 import { collectPageErrors } from "./page-errors";
+import { openCommitPanel, openReview } from "./library-views";
 import { openStudio, origin, type Studio } from "./fixture";
 test.beforeEach(async ({ page }) => {
   page.on("dialog", (dialog) => {
@@ -42,13 +43,13 @@ async function savedContent(page: Page, path: string) {
 }
 async function acceptBranch(page: Page, checkpoint = true) {
  if (checkpoint) {
-  { const opener = page.getByRole("button", { name: "Commit changes", exact: true }); await expect(opener).toBeVisible(); if (await opener.getAttribute("aria-expanded") === "false") await opener.click(); } await page.getByLabel("Commit message", { exact: true }).fill("Reviewed candidate");
+  await openCommitPanel(page); await page.getByLabel("Commit message", { exact: true }).fill("Reviewed candidate");
   await page.getByRole("button", { name: "Commit saved draft", exact: true }).click();
   await expect(page.getByRole("status").filter({ hasText: "Committed saved revision" })).toBeVisible();
  }
-  await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
   await page.getByRole("button", { name: "Prepare integration", exact: true }).click();
-  await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
   await page.getByRole("button", { name: "Approve integration", exact: true }).click();
   await page.getByRole("button", { name: "Merge approved integration", exact: true }).click(); await page.getByRole("dialog", { name: "Merge into main" }).getByRole("button", { name: "Merge", exact: true }).click();
   await expect(page.getByText("Acceptance is complete. Publishing creates a version; it does not deploy to Projects.")).toBeVisible();
@@ -116,11 +117,11 @@ test("central login, multi-tab edit, publish, immutable version and logout", asy
   });
   await page.getByRole("button", { name: "Save file", exact: true }).click();
   await saveArrived;
-  { const opener = page.getByRole("button", { name: "Commit changes", exact: true }); await expect(opener).toBeVisible(); if (await opener.getAttribute("aria-expanded") === "false") await opener.click(); }
+  await openCommitPanel(page);
   await expect(page.getByText("Unsaved editor changes are excluded from this commit.")).toBeVisible();
   let checkpoints = 0;
   page.on("request", request => { if (request.method() === "POST" && request.url().endsWith("/commits")) checkpoints++; });
-  { const opener = page.getByRole("button", { name: "Commit changes", exact: true }); await expect(opener).toBeVisible(); if (await opener.getAttribute("aria-expanded") === "false") await opener.click(); } await page.getByLabel("Commit message", {exact:true}).fill("Save then checkpoint");
+  await openCommitPanel(page); await page.getByLabel("Commit message", {exact:true}).fill("Save then checkpoint");
   await page.getByRole("button", {name:"Commit saved draft",exact:true}).click();
   await expect(page.getByRole("button", {name:"Commit saved draft",exact:true})).toBeDisabled();
   expect(checkpoints).toBe(0);
@@ -273,7 +274,7 @@ test("resume durable upload and fit narrow workbench", async ({ page }) => {
     ).ok(),
   ).toBeTruthy();
   await page.reload();
-  { const opener = page.getByRole("button", { name: "Commit changes", exact: true }); await expect(opener).toBeVisible(); if (await opener.getAttribute("aria-expanded") === "false") await opener.click(); } await page.getByLabel("Commit message", { exact: true }).fill("Upload pending");
+  await openCommitPanel(page); await page.getByLabel("Commit message", { exact: true }).fill("Upload pending");
   await page.getByRole("button", { name: "Commit saved draft", exact: true }).click();
   await expect(page.getByRole("region", { name: "Commit saved draft", exact: true }).getByRole("alert")).toBeVisible();
   await page.getByLabel("Select files", { exact: true }).setInputFiles({
@@ -765,7 +766,7 @@ test("language changes keep Studio unsaved content, selection, and confirmation 
   await expect(page.getByRole("textbox", { name: "English Name.md 的内容", exact: true })).toContainText("# Unsaved bilingual content");
   await page.getByRole("button", { name: "保存文件", exact: true }).click();
   await expect(page.getByText("已保存", { exact: true })).toBeVisible();
-  { const opener = page.getByRole("button", { name: "提交更改", exact: true }); await expect(opener).toBeVisible(); if (await opener.getAttribute("aria-expanded") === "false") await opener.click(); }
+  await openCommitPanel(page, "提交更改");
   await page.getByLabel("提交说明", {exact:true}).fill("Active");
   await expect(page.getByLabel("提交说明", {exact:true})).toHaveValue("Active");
   await page.getByRole("button", {name:"提交已保存的草稿",exact:true}).click();
