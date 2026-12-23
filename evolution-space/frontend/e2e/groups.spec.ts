@@ -579,14 +579,25 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
       await expect(page.locator("details").filter({ has: page.locator("summary").filter({ hasText: "root/extract" }) }).getByText("sensitive-prompt", { exact: true })).toBeVisible();
       await expect.poll(() => cursors.includes("1")).toBe(true);
       await expect(page.locator("time")).toHaveCount(1); // Duplicate delivery is one timeline event.
-      for (const code of [403, 503]) {
-        evidenceStatus = code; await refresh.click();
-        await expect(page.getByText(tr("Run evidence is unavailable. Retry or check source access.", "运行证据不可用，请重试或检查源访问权限。"), { exact: true })).toBeVisible();
-        await expect(download).toHaveCount(0); await expect(page.getByText("sensitive-prompt", { exact: true })).toHaveCount(0);
-        await expect(page.getByRole("heading", { name: tr("Execution debugger", "执行调试器"), exact: true })).toHaveCount(0);
-        await expect(page.getByRole("heading", { name: tr("Experiment comparison", "实验比较"), exact: true })).toHaveCount(0);
-        evidenceStatus = 200; await refresh.click(); await expect(download).toBeVisible();
-      }
+      // A refresh reads the evidence again; this returns a promise for the
+      // answer to that read, to be awaited after the click.
+      const refreshEvidence = () => { const events = page.waitForResponse(response => response.url().includes("/events?") && response.request().method() === "GET"); return refresh.click().then(() => events); };
+      // The server says the evidence may no longer be read: it leaves the screen.
+      evidenceStatus = 403; await refreshEvidence();
+      await expect(page.getByText(tr("Run evidence is unavailable. Retry or check source access.", "运行证据不可用，请重试或检查源访问权限。"), { exact: true })).toBeVisible();
+      await expect(download).toHaveCount(0); await expect(page.getByText("sensitive-prompt", { exact: true })).toHaveCount(0);
+      await expect(page.getByRole("heading", { name: tr("Execution debugger", "执行调试器"), exact: true })).toHaveCount(0);
+      await expect(page.getByRole("heading", { name: tr("Experiment comparison", "实验比较"), exact: true })).toHaveCount(0);
+      evidenceStatus = 200; await refreshEvidence(); await expect(download).toBeVisible();
+      // Any other failure keeps what was last read on the screen, marked stale.
+      evidenceStatus = 503; await refreshEvidence();
+      await expect(page.getByRole("alert").filter({ hasText: tr("Run evidence could not be refreshed. Showing the last successful read.", "无法刷新运行证据，正在显示上次成功读取的内容。") })).toBeVisible();
+      await expect(page.getByRole("status").filter({ hasText: tr("What is shown may be out of date. It is refreshed automatically, or use Refresh.", "所显示的内容可能不是最新，系统会自动刷新，也可以使用刷新按钮。") })).toBeVisible();
+      await expect(download).toBeVisible(); await expect(page.getByText("sensitive-prompt", { exact: true }).first()).toBeVisible();
+      await expect(page.getByRole("heading", { name: tr("Execution debugger", "执行调试器"), exact: true })).toBeVisible();
+      await expect(page.getByRole("heading", { name: tr("Experiment comparison", "实验比较"), exact: true })).toBeVisible();
+      evidenceStatus = 200; await refreshEvidence();
+      await expect(page.getByRole("alert").filter({ hasText: tr("Run evidence could not be refreshed. Showing the last successful read.", "无法刷新运行证据，正在显示上次成功读取的内容。") })).toHaveCount(0);
       let release!: () => void, started!: () => void, delivered!: () => void;
       const held = new Promise<void>(resolve => { release = resolve; }); const waiting = new Promise<void>(resolve => { started = resolve; }); const finished = new Promise<void>(resolve => { delivered = resolve; });
       await page.route(`${origin}${root}/debugger`, async route => { started(); await held; await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(debug) }).catch(() => {}); delivered(); }, { times: 1 });
@@ -780,12 +791,25 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
    await page.screenshot({ path: info.outputPath("nested-attempt-link.png"), fullPage: true });
    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
    const refresh = page.getByRole("button", { name: tr("Refresh", "刷新"), exact: true });
-   for (const status of [403, 503, 404]) {
-    selectedStatus = status; await refresh.click();
-    await expect(page.getByText("exact nested prompt", { exact: true })).toHaveCount(0);
-    await expect(page.getByText(tr(status === 404 ? "Selected attempt is missing or was not retained." : "Run evidence is unavailable. Retry or check source access.", status === 404 ? "所选尝试不存在或未被保留。" : "运行证据不可用，请重试或检查源访问权限。"), { exact: true })).toBeVisible();
-   }
-   selectedStatus = 200; await refresh.click(); await expect(summary).toBeFocused();
+   // A refresh reads the selected attempt again; this returns a promise for
+   // the answer to that read, to be awaited after the click.
+   const readSelected = async (status: number) => { selectedStatus = status; const answer = page.waitForResponse(response => response.url().endsWith("/attempts/z-child") && response.request().method() === "GET"); await refresh.click(); await answer; };
+   // Any other failure keeps what was last read on the screen, marked stale.
+   await readSelected(503);
+   await expect(page.getByText("exact nested prompt", { exact: true })).toBeVisible();
+   await expect(page.getByRole("alert").filter({ hasText: tr("Run evidence could not be refreshed. Showing the last successful read.", "无法刷新运行证据，正在显示上次成功读取的内容。") })).toBeVisible();
+   await readSelected(200);
+   await expect(page.getByRole("alert").filter({ hasText: tr("Run evidence could not be refreshed. Showing the last successful read.", "无法刷新运行证据，正在显示上次成功读取的内容。") })).toHaveCount(0);
+   // The server says the evidence may no longer be read: it leaves the screen.
+   await readSelected(403);
+   await expect(page.getByText("exact nested prompt", { exact: true })).toHaveCount(0);
+   await expect(page.getByText(variant.locale === "zh-CN" ? /^(运行证据不可用|无法获取运行详情)/ : /^Run (evidence|detail) is unavailable\./)).toBeVisible();
+   // The selected attempt was not retained: it leaves the screen as well.
+   await readSelected(200); await expect(summary).toBeFocused();
+   await readSelected(404);
+   await expect(page.getByText("exact nested prompt", { exact: true })).toHaveCount(0);
+   await expect(page.getByText(tr("Selected attempt is missing or was not retained.", "所选尝试不存在或未被保留。"), { exact: true })).toBeVisible();
+   await readSelected(200); await expect(summary).toBeFocused();
    expect(errors).toEqual([]);
   } finally { await context.close(); }
  });
