@@ -57,12 +57,30 @@ case "${1:-all}" in
     npm --prefix volumes-studio/frontend run test:browser -- ${2:+--project="$2"}
     ;;
   studio-integration)
-    go -C orchestrator test -mod=readonly -tags integration ./internal/producthttp -run '^TestNativeGenerationRealProcesses$' -count=1
-    STUDIO_TEST_EVALUATION_BROWSER=1 STUDIO_TEST_EVALUATION_CANCEL=1 go -C orchestrator test -mod=readonly -tags integration ./internal/producthttp -run '^Test(RequiredEvaluation|PartialCompositionEvaluation|ReviewedRevertEvaluation)RealProcesses$' -count=1
-    STUDIO_TEST_EVALUATION_BROWSER=1 go -C orchestrator test -mod=readonly -tags integration ./internal/producthttp -run '^TestEvaluationPolicyRealProcesses$' -count=1
-    STUDIO_TEST_EVALUATION_BROWSER=1 go -C orchestrator test -mod=readonly -tags integration ./internal/producthttp -run '^TestManualPathEvaluationRealProcesses$' -count=1
-    STUDIO_TEST_EVALUATION_BROWSER=1 go -C orchestrator test -mod=readonly -tags integration ./internal/producthttp -run '^TestComparativeEvaluationRealProcesses$' -count=1
-    STUDIO_TEST_EVALUATION_BROWSER=1 go -C orchestrator test -mod=readonly -tags integration ./internal/producthttp -run '^TestEvaluationReplacementRealProcesses$' -count=1
+    # Six groups of real-process tests. Without a second argument all run,
+    # in this order; with one, only the named groups, comma-separated. CI
+    # runs the modes and the evaluations as two entries of the integration
+    # job, each entry paying again for its setup, so a finer split would
+    # shorten the longest entry by less than it adds.
+    integration_test() {
+      go -C orchestrator test -mod=readonly -tags integration ./internal/producthttp -run "$1" -count=1
+    }
+    integration_evaluation() {
+      STUDIO_TEST_EVALUATION_BROWSER=1 integration_test "$1"
+    }
+    groups=${2:-modes,required,policy,manual-path,comparative,replacement}
+    group=
+    for group in ${groups//,/ }; do
+      case $group in
+        modes) integration_test '^TestNativeGenerationRealProcesses$' ;;
+        required) STUDIO_TEST_EVALUATION_CANCEL=1 integration_evaluation '^Test(RequiredEvaluation|PartialCompositionEvaluation|ReviewedRevertEvaluation)RealProcesses$' ;;
+        policy) integration_evaluation '^TestEvaluationPolicyRealProcesses$' ;;
+        manual-path) integration_evaluation '^TestManualPathEvaluationRealProcesses$' ;;
+        comparative) integration_evaluation '^TestComparativeEvaluationRealProcesses$' ;;
+        replacement) integration_evaluation '^TestEvaluationReplacementRealProcesses$' ;;
+        *) echo "studio-integration: unknown group '$group'" >&2; exit 2 ;;
+      esac
+    done
     ;;
   source)
     python3 scripts/check-public-docs.py
@@ -146,5 +164,5 @@ case "${1:-all}" in
     "$0" backend
     "$0" frontend
     ;;
-  *) echo 'Usage: scripts/check.sh [source|evolution-space|evolution-space-frontend|evolution-space-browser [project]|evolution-browser|studio|studio-frontend|studio-browser|studio-browser-suite [project]|studio-integration|backend|race [N/TOTAL]|frontend|frontend-lint|frontend-unit|frontend-build|frontend-ui|frontend-edge|all]' >&2; exit 2 ;;
+  *) echo 'Usage: scripts/check.sh [source|evolution-space|evolution-space-frontend|evolution-space-browser [project]|evolution-browser|studio|studio-frontend|studio-browser|studio-browser-suite [project]|studio-integration [groups]|backend|race [N/TOTAL]|frontend|frontend-lint|frontend-unit|frontend-build|frontend-ui|frontend-edge|all]' >&2; exit 2 ;;
 esac

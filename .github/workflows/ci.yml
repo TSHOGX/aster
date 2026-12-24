@@ -225,7 +225,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        gate: [studio-integration, evolution-browser]
+        # Every entry is listed: with a key that has values of its own, the
+        # entries added with `include` come besides the ones made from them.
+        # The Studio gate runs as two entries, the generation modes and the
+        # evaluations. Each entry pays again for its setup, about a fifth of
+        # the gate, so a finer split would shorten the longest entry by less
+        # than it adds.
+        include:
+          - gate: evolution-browser
+          - gate: studio-integration
+            groups: modes
+          - gate: studio-integration
+            groups: required,policy,manual-path,comparative,replacement
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -272,12 +283,12 @@ jobs:
       - name: Build Studio
         if: matrix.gate == 'studio-integration'
         run: npm --prefix volumes-studio/frontend run build
-      - run: scripts/check.sh ${{ matrix.gate }}
+      - run: scripts/check.sh ${{ matrix.gate }} ${{ matrix.groups }}
       - name: Failed integration browser evidence
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.gate }}-failure-${{ github.run_attempt }}
+          name: ${{ matrix.gate }}${{ matrix.groups && format('-{0}', matrix.groups) }}-failure-${{ github.run_attempt }}
           path: |
             evolution-space/frontend/test-results/numbered-retry
             evolution-space/frontend/test-results/dynamic

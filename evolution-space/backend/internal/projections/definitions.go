@@ -68,15 +68,26 @@ func (s *Store) PublishOwnedTemplate(ctx context.Context, group string, body []b
 }
 
 func (s *Store) publishDefinition(ctx context.Context, group, kind string, body []byte) error {
-	value, ref, err := decodeDefinition(kind, body)
-	if err != nil {
-		return err
-	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err = s.publishDefinitionIn(ctx, tx, group, kind, body); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// publishDefinitionIn publishes a catalog definition inside a transaction the
+// caller commits, so that a definition can be published with others as one
+// change. It makes no change and returns nil when the same revision of the
+// definition is already published.
+func (s *Store) publishDefinitionIn(ctx context.Context, tx *sql.Tx, group, kind string, body []byte) error {
+	value, ref, err := decodeDefinition(kind, body)
+	if err != nil {
+		return err
+	}
 	if kind == "template" {
 		var owner string
 		err = tx.QueryRowContext(ctx, "SELECT group_id FROM template_owners WHERE id=?", ref.ID).Scan(&owner)
@@ -154,7 +165,7 @@ func (s *Store) publishDefinition(ctx context.Context, group, kind string, body 
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 func readDefinition(ctx context.Context, tx *sql.Tx, kind string, ref evolution.Revision) (any, error) {
 	if ref.Validate() != nil {

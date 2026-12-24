@@ -1,11 +1,110 @@
 package authoring
 
 import (
+	"aster/contracts/evolution"
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"testing"
 )
+
+// libraryAuthority allows the actions of one library and refuses the others.
+type libraryAuthority struct{ library string }
+
+func (a *libraryAuthority) Authorize(_ context.Context, r evolution.AccessRequest) (evolution.AccessDecision, error) {
+	return evolution.AccessDecision{Allowed: a.library == "" || r.LibraryID == a.library, PolicyRevision: 1}, nil
+}
+
+func TestWorkbenchCatalogListsOnlyLibrariesTheActorMayRead(t *testing.T) {
+	s, _ := testStore(t)
+	ctx := context.Background()
+	shown := library(t, s)
+	hidden, err := s.Create(ctx, testActor, CreateInput{RequestID: "create-hidden", Name: "Hidden"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.config.Authority = &libraryAuthority{library: shown.ID}
+	page, err := s.WorkbenchCatalog(ctx, testActor, Query{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The library that is refused is neither listed nor counted.
+	if len(page.Items) != 1 || page.Items[0].ID != shown.ID || page.Total != 1 {
+		t.Fatalf("the catalog lists %d of %d libraries; want only %s and not %s: %+v", len(page.Items), page.Total, shown.ID, hidden.ID, page.Items)
+	}
+}
+
+// authorityThatTakesTheLock is asked while the catalog should not hold the
+// store lock, so it can take the lock here without waiting.
+type authorityThatTakesTheLock struct{ store *Store }
+
+func (a *authorityThatTakesTheLock) Authorize(_ context.Context, _ evolution.AccessRequest) (evolution.AccessDecision, error) {
+	if !a.store.mu.TryLock() {
+		return evolution.AccessDecision{}, errors.New("the catalog holds the store lock while it asks the authority")
+	}
+	a.store.mu.Unlock()
+	return evolution.AccessDecision{Allowed: true, PolicyRevision: 1}, nil
+}
+
+func TestWorkbenchCatalogDoesNotHoldTheLockWhileItAsksTheAuthority(t *testing.T) {
+	s, _ := testStore(t)
+	library(t, s)
+	s.config.Authority = &authorityThatTakesTheLock{store: s}
+	if _, err := s.WorkbenchCatalog(context.Background(), testActor, Query{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The changes of a branch are counted against its own commit. Two branches of
+// one library are at two commits, and neither commit holds the file of the
+// other. The second branch has changed its file since its commit, so it has
+// one change; the first has none. Against the commit of the first branch the
+// second would have two, as its file would be new there.
+func TestWorkbenchCatalogCountsTheChangesOfABranchAgainstItsOwnHead(t *testing.T) {
+	s, _ := testStore(t)
+	ctx := context.Background()
+	s.config.Authority = &branchAuthority{true}
+	l, err := s.Create(ctx, testActor, CreateInput{RequestID: "create", Name: "Library"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	main, err := s.MainCommit(ctx, testActor, l.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commits := map[string]bool{}
+	var changed Branch
+	for _, name := range []string{"First", "Second"} {
+		b, err := s.CreateBranch(ctx, testActor, l.ID, CreateBranchInput{"branch-" + name, name, main.CommitID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		editDraft(t, s, b, draftEdit{"save-" + name, 1, "text", name + ".md", "", "committed", false})
+		checkpoint, err := s.Checkpoint(ctx, testActor, l.ID, b.ID, CheckpointInput{"checkpoint-" + name, main.CommitID, 2, name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if commits[checkpoint.CommitID] {
+			t.Fatalf("the two branches were committed to one commit %s", checkpoint.CommitID)
+		}
+		commits[checkpoint.CommitID] = true
+		changed = b
+	}
+	// The revision is read after the commits, which change it.
+	current, err := s.Branch(ctx, testActor, l.ID, changed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	editDraft(t, s, changed, draftEdit{"save-again", current.DraftRevision, "text", "Second.md", "", "changed since the commit", false})
+	page, err := s.WorkbenchCatalog(ctx, testActor, Query{})
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("the catalog has %d libraries; want 1: %v %v", len(page.Items), page, err)
+	}
+	if page.Items[0].DraftChangeCount != 1 {
+		t.Fatalf("the library is listed with %d draft changes; want 1, the change of the second branch against its own commit: %+v", page.Items[0].DraftChangeCount, page.Items[0])
+	}
+}
 
 func TestWorkbenchCatalogSearchAndCursor(t *testing.T) {
 	s, _ := testStore(t)

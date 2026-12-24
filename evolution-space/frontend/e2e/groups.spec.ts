@@ -1,4 +1,5 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Route } from "@playwright/test";
+import { collectPageErrors, layoutNotice } from "./page-errors";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -10,7 +11,7 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
     const page = await context.newPage();
     const zh = variant.locale === "zh-CN";
     const text = (en: string, cn: string) => zh ? cn : en;
-    const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+    const errors = collectPageErrors(page);
     try {
       await login(page, user);
       await settleOverview(page); await page.goto(`/evolution-space/groups/${alpha.id}/?from=deep-link`);
@@ -140,7 +141,7 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
     const { alpha, beta, user, grant } = await provision(admin);
     const context = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: variant.locale, viewport: { width: variant.width, height: 900 } });
     const page = await context.newPage(); const tr = (en: string, zh: string) => variant.locale === "zh-CN" ? zh : en;
-    const errors: string[] = []; page.on("pageerror", error => errors.push(error.message)); page.on("dialog", dialog => dialog.accept());
+    const errors = collectPageErrors(page); page.on("dialog", dialog => dialog.accept());
     try {
       await login(page, user); await settleOverview(page); await page.goto(`/evolution-space/groups/${beta.id}/`);
       await page.getByRole("link", { name: tr("Sign in", "登录"), exact: true }).click();
@@ -302,7 +303,7 @@ for (const variant of [
     const context = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: variant.locale, viewport: { width: variant.width, height: 900 } });
     const page = await context.newPage();
     const tr = (en: string, zh: string) => variant.locale === "zh-CN" ? zh : en;
-    const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+    const errors = collectPageErrors(page);
     try {
       await login(page, user);
       await settleOverview(page); await page.goto(`/evolution-space/groups/${beta.id}/`);
@@ -409,7 +410,7 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
     const context = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: variant.locale, viewport: { width: variant.width, height: 900 } });
     const page = await context.newPage();
     const tr = (en: string, zh: string) => variant.locale === "zh-CN" ? zh : en;
-    const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+    const errors = collectPageErrors(page);
     try {
       await login(page, user);
       await settleOverview(page); await page.goto(`/evolution-space/groups/${beta.id}/`);
@@ -459,7 +460,7 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
     const { beta, user } = await provision(admin);
     const context = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: variant.locale, viewport: { width: variant.width, height: 900 } });
     const page = await context.newPage(); const tr = (en: string, zh: string) => variant.locale === "zh-CN" ? zh : en;
-    const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+    const errors = collectPageErrors(page);
     try {
       await login(page, user); await settleOverview(page); await page.goto(`/evolution-space/groups/${beta.id}/`);
       await page.getByRole("link", { name: tr("Sign in", "登录"), exact: true }).click();
@@ -517,7 +518,7 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
     const { beta, user } = await provision(admin);
     const context = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: variant.locale, viewport: { width: variant.width, height: 900 } });
     const page = await context.newPage(); const tr = (en: string, zh: string) => variant.locale === "zh-CN" ? zh : en;
-    const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+    const errors = collectPageErrors(page);
     try {
       await login(page, user);
       const runs = `/evolution-space/api/v1/groups/${beta.id}/runs`; const root = `${runs}/sensitive-run`;
@@ -578,14 +579,25 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
       await expect(page.locator("details").filter({ has: page.locator("summary").filter({ hasText: "root/extract" }) }).getByText("sensitive-prompt", { exact: true })).toBeVisible();
       await expect.poll(() => cursors.includes("1")).toBe(true);
       await expect(page.locator("time")).toHaveCount(1); // Duplicate delivery is one timeline event.
-      for (const code of [403, 503]) {
-        evidenceStatus = code; await refresh.click();
-        await expect(page.getByText(tr("Run evidence is unavailable. Retry or check source access.", "运行证据不可用，请重试或检查源访问权限。"), { exact: true })).toBeVisible();
-        await expect(download).toHaveCount(0); await expect(page.getByText("sensitive-prompt", { exact: true })).toHaveCount(0);
-        await expect(page.getByRole("heading", { name: tr("Execution debugger", "执行调试器"), exact: true })).toHaveCount(0);
-        await expect(page.getByRole("heading", { name: tr("Experiment comparison", "实验比较"), exact: true })).toHaveCount(0);
-        evidenceStatus = 200; await refresh.click(); await expect(download).toBeVisible();
-      }
+      // A refresh reads the evidence again; this returns a promise for the
+      // answer to that read, to be awaited after the click.
+      const refreshEvidence = () => { const events = page.waitForResponse(response => response.url().includes("/events?") && response.request().method() === "GET"); return refresh.click().then(() => events); };
+      // The server says the evidence may no longer be read: it leaves the screen.
+      evidenceStatus = 403; await refreshEvidence();
+      await expect(page.getByText(tr("Run evidence is unavailable. Retry or check source access.", "运行证据不可用，请重试或检查源访问权限。"), { exact: true })).toBeVisible();
+      await expect(download).toHaveCount(0); await expect(page.getByText("sensitive-prompt", { exact: true })).toHaveCount(0);
+      await expect(page.getByRole("heading", { name: tr("Execution debugger", "执行调试器"), exact: true })).toHaveCount(0);
+      await expect(page.getByRole("heading", { name: tr("Experiment comparison", "实验比较"), exact: true })).toHaveCount(0);
+      evidenceStatus = 200; await refreshEvidence(); await expect(download).toBeVisible();
+      // Any other failure keeps what was last read on the screen, marked stale.
+      evidenceStatus = 503; await refreshEvidence();
+      await expect(page.getByRole("alert").filter({ hasText: tr("Run evidence could not be refreshed. Showing the last successful read.", "无法刷新运行证据，正在显示上次成功读取的内容。") })).toBeVisible();
+      await expect(page.getByRole("status").filter({ hasText: tr("What is shown may be out of date. It is refreshed automatically, or use Refresh.", "所显示的内容可能不是最新，系统会自动刷新，也可以使用刷新按钮。") })).toBeVisible();
+      await expect(download).toBeVisible(); await expect(page.getByText("sensitive-prompt", { exact: true }).first()).toBeVisible();
+      await expect(page.getByRole("heading", { name: tr("Execution debugger", "执行调试器"), exact: true })).toBeVisible();
+      await expect(page.getByRole("heading", { name: tr("Experiment comparison", "实验比较"), exact: true })).toBeVisible();
+      evidenceStatus = 200; await refreshEvidence();
+      await expect(page.getByRole("alert").filter({ hasText: tr("Run evidence could not be refreshed. Showing the last successful read.", "无法刷新运行证据，正在显示上次成功读取的内容。") })).toHaveCount(0);
       let release!: () => void, started!: () => void, delivered!: () => void;
       const held = new Promise<void>(resolve => { release = resolve; }); const waiting = new Promise<void>(resolve => { started = resolve; }); const finished = new Promise<void>(resolve => { delivered = resolve; });
       await page.route(`${origin}${root}/debugger`, async route => { started(); await held; await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(debug) }).catch(() => {}); delivered(); }, { times: 1 });
@@ -595,6 +607,24 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
       release(); await finished; await expect(download).toHaveCount(0);
       await expect(page.getByRole("heading", { name: tr("Execution debugger", "执行调试器"), exact: true })).toHaveCount(0);
       status = 200; await page.getByRole("button", { name: tr("Retry", "重试"), exact: true }).click(); await expect(download).toBeVisible();
+      // A page that opens the run while its evidence is refused has no
+      // earlier read to keep. The run was read and its evidence was not,
+      // as when a source permission is withdrawn: the message names the
+      // evidence. The routes above are on the first page, so this one
+      // answers a second page: the run itself, then a refusal below it.
+      const runPath = `${runs}/sensitive-run`;
+      const answer = (route: Route) => {
+        const runRead = new URL(route.request().url()).pathname === runPath;
+        return route.fulfill({ status: runRead ? 200 : 403, contentType: "application/json", body: JSON.stringify(runRead ? run : { error: "denied" }) });
+      };
+      const below = (url: URL) => url.pathname === runPath || url.pathname.startsWith(`${runPath}/`);
+      await context.route(below, answer);
+      const denied = await context.newPage();
+      try {
+        await denied.goto(`/evolution-space/groups/${beta.id}/runs/sensitive-run`);
+        await expect(denied.getByText(tr("Run evidence is unavailable. Retry or check source access.", "运行证据不可用，请重试或检查源访问权限。"), { exact: true })).toBeVisible();
+        await expect(denied.getByText("sensitive-prompt", { exact: true })).toHaveCount(0);
+      } finally { await denied.close(); await context.unroute(below, answer); }
       await page.screenshot({ path: info.outputPath("run-evidence-recovered.png"), fullPage: true });
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true); expect(errors).toEqual([]);
     } finally { await context.close(); }
@@ -606,7 +636,7 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
   const { beta, user, grant } = await provision(admin); await grant(beta.id, "source.read");
   const context = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: variant.locale, viewport: { width: variant.width, height: 900 } });
   const page = await context.newPage(); const tr = (en: string, zh: string) => variant.locale === "zh-CN" ? zh : en;
-  const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+  const errors = collectPageErrors(page);
   try {
    await login(page, user); await settleOverview(page); await page.goto(`/evolution-space/groups/${beta.id}/`);
    await page.getByRole("link", { name: tr("Sign in", "登录"), exact: true }).click();
@@ -657,7 +687,7 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
   const { alpha, beta, user, grant } = await provision(admin);
   const context = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: variant.locale, viewport: { width: variant.width, height: 900 } });
   const page = await context.newPage(); const tr = (en: string, zh: string) => variant.locale === "zh-CN" ? zh : en;
-  const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+  const errors = collectPageErrors(page);
   try {
    await login(page, user); await settleOverview(page); await page.goto(`/evolution-space/groups/${beta.id}/workflows/`);
    await page.getByRole("link", { name: tr("Sign in", "登录"), exact: true }).click();
@@ -738,7 +768,7 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
   const { beta, user } = await provision(admin);
   const context = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: variant.locale, viewport: { width: variant.width, height: 900 } });
   const page = await context.newPage(); const tr = (en: string, zh: string) => variant.locale === "zh-CN" ? zh : en;
-  const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+  const errors = collectPageErrors(page);
   try {
    await login(page, user);
    const root = `/evolution-space/api/v1/groups/${beta.id}/runs/nested`;
@@ -779,12 +809,25 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
    await page.screenshot({ path: info.outputPath("nested-attempt-link.png"), fullPage: true });
    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
    const refresh = page.getByRole("button", { name: tr("Refresh", "刷新"), exact: true });
-   for (const status of [403, 503, 404]) {
-    selectedStatus = status; await refresh.click();
-    await expect(page.getByText("exact nested prompt", { exact: true })).toHaveCount(0);
-    await expect(page.getByText(tr(status === 404 ? "Selected attempt is missing or was not retained." : "Run evidence is unavailable. Retry or check source access.", status === 404 ? "所选尝试不存在或未被保留。" : "运行证据不可用，请重试或检查源访问权限。"), { exact: true })).toBeVisible();
-   }
-   selectedStatus = 200; await refresh.click(); await expect(summary).toBeFocused();
+   // A refresh reads the selected attempt again; this returns a promise for
+   // the answer to that read, to be awaited after the click.
+   const readSelected = async (status: number) => { selectedStatus = status; const answer = page.waitForResponse(response => response.url().endsWith("/attempts/z-child") && response.request().method() === "GET"); await refresh.click(); await answer; };
+   // Any other failure keeps what was last read on the screen, marked stale.
+   await readSelected(503);
+   await expect(page.getByText("exact nested prompt", { exact: true })).toBeVisible();
+   await expect(page.getByRole("alert").filter({ hasText: tr("Run evidence could not be refreshed. Showing the last successful read.", "无法刷新运行证据，正在显示上次成功读取的内容。") })).toBeVisible();
+   await readSelected(200);
+   await expect(page.getByRole("alert").filter({ hasText: tr("Run evidence could not be refreshed. Showing the last successful read.", "无法刷新运行证据，正在显示上次成功读取的内容。") })).toHaveCount(0);
+   // The server says the evidence may no longer be read: it leaves the screen.
+   await readSelected(403);
+   await expect(page.getByText("exact nested prompt", { exact: true })).toHaveCount(0);
+   await expect(page.getByText(tr("Run evidence is unavailable. Retry or check source access.", "运行证据不可用，请重试或检查源访问权限。"), { exact: true })).toBeVisible();
+   // The selected attempt was not retained: it leaves the screen as well.
+   await readSelected(200); await expect(summary).toBeFocused();
+   await readSelected(404);
+   await expect(page.getByText("exact nested prompt", { exact: true })).toHaveCount(0);
+   await expect(page.getByText(tr("Selected attempt is missing or was not retained.", "所选尝试不存在或未被保留。"), { exact: true })).toBeVisible();
+   await readSelected(200); await expect(summary).toBeFocused();
    expect(errors).toEqual([]);
   } finally { await context.close(); }
  });
@@ -795,7 +838,7 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
   const { beta, user } = await provision(admin);
   const context = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: variant.locale, viewport: { width: variant.width, height: 900 } });
   const page = await context.newPage(); const tr = (en: string, zh: string) => variant.locale === "zh-CN" ? zh : en;
-  const errors: string[] = []; page.on("pageerror", error => errors.push(error.message)); page.on("dialog", dialog => dialog.accept());
+  const errors = collectPageErrors(page); page.on("dialog", dialog => dialog.accept());
   try {
    await login(page, user); await settleOverview(page); await page.goto(`/evolution-space/groups/${beta.id}/`);
    await page.getByRole("link", { name: tr("Sign in", "登录"), exact: true }).click();
@@ -871,7 +914,7 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
     const context = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: variant.locale, viewport: { width: variant.width, height: 900 } });
     const page = await context.newPage();
     const text = (en: string, zh: string) => variant.locale === "zh-CN" ? zh : en;
-    const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+    const errors = collectPageErrors(page);
     const digest = (value: string) => `sha256:${createHash("sha256").update(value).digest("hex")}`;
     const ref = (id: string) => ({ id, revision: 1, digest: digest(id) });
     const profile = { ref: { id: `profile-${crypto.randomUUID()}`, revision: 1 }, dataset: { id: "dataset", group_id: beta.id, digest: digest("dataset"), schema_digest: digest("schema"), grant_id: "grant", policy_revision: 1, size: 4, media_type: "application/json" }, scorer: ref("scorer"), runtime: ref("runtime"), model: ref("model"), tools: [], thresholds: [{ name: "accuracy", unit: "ratio", operator: "gte", value: .9, minimum_samples: 10, minimum_coverage: .8 }], fixed_model_required: true };
@@ -979,7 +1022,7 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
   await grant(alpha.id, "workflow.edit");
   const context = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: variant.locale, viewport: { width: variant.width, height: 900 } });
   const page = await context.newPage(); const tr = (en: string, zh: string) => variant.locale === "zh-CN" ? zh : en;
-  const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+  const errors = collectPageErrors(page);
   try {
    await login(page, user); await settleOverview(page); await page.goto(`/evolution-space/groups/${beta.id}/workflows/`);
    await page.getByRole("link", { name: tr("Sign in", "登录"), exact: true }).click();
@@ -1059,7 +1102,7 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
   const { beta, user, grant } = await provision(admin);
   const context = await browser.newContext({baseURL:origin,ignoreHTTPSErrors:true,locale:variant.locale,viewport:{width:variant.width,height:1000}});
   const page = await context.newPage(); const tr=(en:string,zh:string)=>variant.locale==="zh-CN"?zh:en;
-  const errors:string[]=[];page.on("pageerror",error=>errors.push(error.message));
+  const errors = collectPageErrors(page);
   const runsRoot=`/evolution-space/api/v1/groups/${beta.id}/runs`;
   const evaluationsRoot=`/evolution-space/api/v1/groups/${beta.id}/evaluations`;
   let failRuns=false,failEvaluations=false;
@@ -1264,7 +1307,7 @@ for (const width of [1440, 390]) test(`graph canvas edits layout without changin
   const page = await context.newPage();
   // React Flow observes canvas size; WebKit reports a deferred resize notice
   // as a page error. It is not an application failure.
-  const errors: string[] = []; page.on("pageerror", error => { if (!error.message.startsWith("ResizeObserver loop")) errors.push(error.message); });
+  const errors = collectPageErrors(page, layoutNotice);
   try {
     await login(page, user);
     await page.context().addInitScript(() => localStorage.setItem("evolution-space:canvas-view", "graph"));

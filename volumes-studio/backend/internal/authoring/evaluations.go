@@ -90,7 +90,7 @@ func (s *Store) RequestEvaluation(ctx context.Context, a Actor, library, prepare
 		return summary, ErrInvalid
 	}
 	principal := evolution.Principal{Issuer: a.Issuer, Subject: a.Subject, Kind: "human"}
-	profile, err := s.config.Evaluator.Profile(ctx, evolution.EvaluationProfileScope{GroupID: group, Requester: principal, LibraryID: library, Profile: requirement.Profile})
+	profile, err := s.evaluator().Profile(ctx, evolution.EvaluationProfileScope{GroupID: group, Requester: principal, LibraryID: library, Profile: requirement.Profile})
 	if err != nil {
 		return summary, err
 	}
@@ -178,12 +178,12 @@ func (s *Store) ReconcileEvaluation(ctx context.Context, a Actor, library, id st
 		if grant == nil {
 			return summary, ErrConflict
 		}
-		err = s.config.Evaluator.Cancel(ctx, *grant)
+		err = s.evaluator().Cancel(ctx, *grant)
 		summary.State = "cancelling"
 		return summary, err
 	}
 	if grant == nil {
-		value, err := s.config.Evaluator.Authorize(ctx, assignment)
+		value, err := s.evaluator().Authorize(ctx, assignment)
 		if err != nil {
 			return summary, err
 		}
@@ -199,7 +199,7 @@ func (s *Store) ReconcileEvaluation(ctx context.Context, a Actor, library, id st
 		}
 		grant = &value
 	}
-	if err = s.config.Evaluator.Admit(ctx, *grant); err != nil {
+	if err = s.evaluator().Admit(ctx, *grant); err != nil {
 		return summary, err
 	}
 	if _, err = s.db.ExecContext(ctx, "UPDATE evaluation_requests SET state='admitted' WHERE library_id=? AND id=? AND result IS NULL AND state='pending'", library, id); err != nil {
@@ -235,11 +235,11 @@ func (s *Store) RefreshEvaluation(ctx context.Context, a Actor, library, id stri
 		return summary, err
 	}
 	if currentState == "cancelling" {
-		if err = s.config.Evaluator.Cancel(ctx, *grant); err != nil {
+		if err = s.evaluator().Cancel(ctx, *grant); err != nil {
 			return summary, err
 		}
 	}
-	result, err := s.config.Evaluator.Result(ctx, *grant)
+	result, err := s.evaluator().Result(ctx, *grant)
 	if errors.Is(err, evolution.ErrEvaluationPending) {
 		if err = s.db.QueryRowContext(ctx, "SELECT state FROM evaluation_requests WHERE library_id=? AND id=?", library, id).Scan(&summary.State); err != nil {
 			return summary, err
@@ -352,7 +352,7 @@ func (s *Store) evaluationCheckPassed(ctx context.Context, library, prepared, re
 			if s.config.Evaluator == nil {
 				return false, ErrBusy
 			}
-			if err = s.config.Evaluator.Verify(ctx, grant); err != nil {
+			if err = s.evaluator().Verify(ctx, grant); err != nil {
 				return false, ErrBusy
 			}
 			return true, nil

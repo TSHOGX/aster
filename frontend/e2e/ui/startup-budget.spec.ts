@@ -300,6 +300,7 @@ test("post-ready idle is separated from startup and initialized journeys", async
     await expect(page.locator(".file-markdown")).toContainText(
       "Cycle performance report",
     );
+    // Let the initial validation settle before the idle baseline is taken.
     await page.waitForTimeout(1000);
     const before = requests.length,
       urls = await page.evaluate(
@@ -314,6 +315,7 @@ test("post-ready idle is separated from startup and initialized journeys", async
       ),
     );
     for (const seconds of [60, 120]) {
+      // The idle windows themselves; the delay is what is measured.
       await page.waitForTimeout(
         Math.max(0, start + seconds * 1000 - Date.now()),
       );

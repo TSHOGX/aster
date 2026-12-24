@@ -1,30 +1,16 @@
 import { test, expect } from "@playwright/test";
-const origin = "https://127.0.0.1:18443";
+import { collectPageErrors } from "./page-errors";
+import { openReview } from "./library-views";
+import { openStudio } from "./fixture";
 
 for (const width of [390, 1440]) test(`integration operations retain exact requests across reload at ${width}px`, async ({ page }) => {
   await page.setViewportSize({ width, height: 1000 });
   page.on("dialog", dialog => dialog.accept());
-  const errors: string[] = []; page.on("pageerror", error => { if (!error.message.endsWith("due to access control checks.")) errors.push(error.message); });
-  expect((await page.request.post("/api/auth/login", { headers: { Origin: origin }, data: { username: "studio-admin", password: "browser-fixture-password" } })).ok()).toBe(true);
-  const account = await (await page.request.get("/api/auth/session")).json();
-  const language = async (value: string, rendered = true) => {
-    const previous = await (await page.request.get("/api/me/preferences")).json();
-    expect((await page.request.patch("/api/me/preferences", { headers: { Origin: origin }, data: { expected_revision: previous.revision, language: value } })).ok()).toBe(true);
-    if (rendered) {
-      await page.evaluate(id => window.dispatchEvent(new StorageEvent("storage", { key: `account-appearance:${id}` })), account.id);
-      await expect(page.locator("html")).toHaveAttribute("lang", value === "zh" ? "zh-Hans" : "en");
-    }
-  };
+  const errors = collectPageErrors(page);
+  const studio = await openStudio(page);
+  const { session, headers, grant, language } = studio;
   await language("en", false);
-  await page.goto("/volumes-studio/"); await page.getByRole("link", { name: "Sign in", exact: true }).click();
-  const session = await (await page.request.get("/volumes-studio/api/v1/session")).json();
-  const headers = { Origin: origin, "X-CSRF-Token": session.csrf };
-  const created = await page.request.post("/volumes-studio/api/v1/libraries", { headers, data: { request_id: crypto.randomUUID(), name: `Retention ${crypto.randomUUID()}` } });
-  expect(created.ok()).toBe(true); const library = await created.json();
-  const grant = async (action: string, effect: string, revision: number) => {
-    const response = await page.request.post("/api/admin/studio-grants", { headers: { Origin: origin }, data: { request_id: crypto.randomUUID(), kind: "account", subject_id: session.subject, library_id: library.id, action, effect, expected_revision: revision } });
-    expect(response.ok(), await response.text()).toBe(true);
-  };
+  const library = await studio.library(`Retention ${crypto.randomUUID()}`);
   // Creating a library grants its creator every Studio action.
   const root = `/volumes-studio/api/v1/libraries/${library.id}`;
   const get = async (suffix: string) => { const response = await page.request.get(root + suffix); expect(response.ok(), await response.text()).toBe(true); return response.json(); };
@@ -38,17 +24,17 @@ for (const width of [390, 1440]) test(`integration operations retain exact reque
   const review = page.getByRole("region", { name: "Integration review", exact: true });
   const recover = review.getByRole("button", { name: "Recover integration operation", exact: true });
   const key = `studio-integration:${JSON.stringify([session.issuer, session.subject, library.id, branch.id])}`;
-  await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
   await expect(review.getByRole("button", { name: "Prepare integration", exact: true })).toBeEnabled();
   await page.evaluate(key => sessionStorage.setItem(key, JSON.stringify({ library: "foreign", branch: "foreign", action: "publish", digest: "", body: "{}" })), key);
   await page.reload();
   await expect(review.getByRole("alert")).toContainText("Local integration recovery is invalid.");
-  await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
   await expect(review.getByRole("button", { name: "Prepare integration", exact: true })).toBeDisabled();
   await expect(recover).toHaveCount(0);
   await review.getByRole("button", { name: "Discard integration recovery", exact: true }).click();
   await page.getByRole("dialog", { name: "Discard integration recovery", exact: true }).getByRole("button", { name: "Discard", exact: true }).click();
-  await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
   await expect(review.getByRole("button", { name: "Prepare integration", exact: true })).toBeEnabled();
 
   const lostOperation = async (suffix: string, trigger: () => Promise<void>, afterLoss?: () => Promise<void>, reload = true) => {
@@ -61,7 +47,7 @@ for (const width of [390, 1440]) test(`integration operations retain exact reque
     });
     await trigger();
     await expect(review.getByRole("alert").filter({ hasText: "Integration operation is unconfirmed." })).toBeVisible();
-    await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
     await expect(review.getByRole("button", { name: "Prepare integration", exact: true })).toBeDisabled();
     if (afterLoss) await afterLoss();
     if (reload) await page.reload();
@@ -79,11 +65,11 @@ for (const width of [390, 1440]) test(`integration operations retain exact reque
   expect(preparation.expected_head).toBe(commit.commit_id);
   const originalDigest = new URL(page.url()).searchParams.get("integration")!;
   expect((await get(`/integrations/${encodeURIComponent(originalDigest)}`)).identity.sources[0].commit_id).toBe(commit.commit_id);
-  await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
   await expect(review.getByRole("button", { name: "Approve integration", exact: true })).toBeDisabled();
-  await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
   await review.getByRole("button", { name: "Prepare integration", exact: true }).click();
-  await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
   await expect(review.getByRole("button", { name: "Approve integration", exact: true })).toBeEnabled();
   const preparedDigest = new URL(page.url()).searchParams.get("integration")!;
   expect(preparedDigest).not.toBe(originalDigest);
@@ -91,19 +77,19 @@ for (const width of [390, 1440]) test(`integration operations retain exact reque
 
   // Even a semantically identical composition has its own exact request body.
   await lostOperation("/integrations/compose", () => review.getByRole("button", { name: "Prepare selected composition", exact: true }).press("Enter"));
-  await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
   await expect(review.getByRole("button", { name: "Approve integration", exact: true })).toBeEnabled();
   const digest = new URL(page.url()).searchParams.get("integration")!;
   expect(digest).not.toBe(preparedDigest);
   await review.getByLabel("Review rationale", { exact: true }).fill("Exact reviewed rationale");
   const approval = await lostOperation("/integrations/reviews", () => review.getByRole("button", { name: "Approve integration", exact: true }).press("Enter"), async () => {
-    await grant("volume.read", "deny", 1);
-    await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+    await grant("volume.read", "deny", 1, library);
+  await openReview(page);
     await review.getByRole("button", { name: "Reload integration review", exact: true }).click();
     await expect(review).not.toContainText("Exact reviewed rationale");
     await expect(recover).toHaveCount(0);
     expect((await page.request.get(`${root}/integrations/${encodeURIComponent(digest)}`)).status()).toBe(403);
-    await grant("volume.read", "allow", 2);
+    await grant("volume.read", "allow", 2, library);
   });
   expect(approval.rationale).toBe("Exact reviewed rationale");
   const reviewed = await get(`/integrations/${encodeURIComponent(digest)}`);
@@ -127,13 +113,13 @@ for (const width of [390, 1440]) test(`integration operations retain exact reque
 
   // The retained publication identity survives a later metadata outage.
   await page.route(`**${root}/versions/${versionID}`, route => route.abort("failed"));
-  await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
   await review.getByRole("button", { name: "Reload integration review", exact: true }).click();
   await expect(review.getByRole("alert")).toContainText("Integration evidence is unavailable.");
   await expect(publish).toHaveCount(0);
   expect(new URL(page.url()).searchParams.get("publication")).toBe(versionID);
   await page.unroute(`**${root}/versions/${versionID}`);
-  await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
   await review.getByRole("button", { name: "Reload integration review", exact: true }).click();
   await expect(publish.getByRole("status")).toContainText("Recovered publication: published");
   // When storage fails, current memory wins over an older persisted record.
@@ -145,7 +131,7 @@ for (const width of [390, 1440]) test(`integration operations retain exact reque
   }, key);
   await lostOperation("/integrations/prepare", () => review.getByRole("button", { name: "Prepare integration", exact: true }).press("Enter"), async () => {
     await expect(review.getByText("Local operation recovery is unavailable. Keep this tab open until the operation is confirmed.", { exact: true })).toBeVisible();
-    await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
     await review.getByRole("button", { name: "Reload integration review", exact: true }).click();
     await expect(review.getByText("Local integration recovery is invalid. Discard it before starting another operation.", { exact: true })).toHaveCount(0);
   }, false);

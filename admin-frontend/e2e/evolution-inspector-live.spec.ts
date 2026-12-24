@@ -1,11 +1,12 @@
 import { expect, test } from "@playwright/test";
+import { collectPageErrors } from "./page-errors";
 
 type Attempt = { call: { id: string; instance: string; number: number }; state: string; reused_from?: { run_id: string; checkpoint_id: string; attempt_id: string } };
 
 test("native checkpoint experiment, comparison and connection recovery", async ({ page, context, baseURL }, info) => {
   const chinese = process.env.ADMIN_EVOLUTION_LOCALE?.startsWith("zh");
   const tr = (en: string, zh: string) => chinese ? zh : en;
-  const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+  const errors = collectPageErrors(page);
   await context.addCookies([{ name: "project_login", value: process.env.ADMIN_EVOLUTION_TOKEN!, url: baseURL!, secure: true, httpOnly: true, sameSite: "Lax" }]);
   const sourceID = process.env.ADMIN_EVOLUTION_SOURCE_RUN!;
   const root = "/evolution-space/api/v1/groups/standard-users/runs/";
@@ -56,38 +57,62 @@ test("native checkpoint experiment, comparison and connection recovery", async (
   await page.goBack();
   await expect(comparison).toBeVisible();
   await page.screenshot({ path: info.outputPath("native-experiment-comparison.png"), fullPage: true });
+  // Opening the details of the reused attempt selected it, and the page came back with it selected.
+  const opened = new URL(page.url()).searchParams.get("attempt");
+  expect(opened).toBeTruthy();
 
-  // A real browser network outage clears evidence, then reconstructs it from
-  // the actual service. Replayed transport pages use retained native events.
+  const refresh = page.getByRole("button", { name: tr("Refresh", "刷新"), exact: true });
+
+  // A settled run is not read again on its own, so going offline changes
+  // nothing on screen. A read that then fails for a reason other than the
+  // evidence being gone or no longer allowed keeps what was last read, marked
+  // stale, until a later read replaces it.
   await context.setOffline(true);
-  await expect(page.getByRole("alert").filter({ hasText: chinese ? /运行(证据不可用|详情)/ : /Run (detail|evidence) is unavailable/ })).toBeVisible({ timeout: 10000 });
-  await expect(page.getByRole("heading", { name: tr("Execution debugger", "执行调试器"), exact: true })).toHaveCount(0);
-  await expect(page.getByRole("main").locator("details")).toHaveCount(0);
-  await expect(comparison).toHaveCount(0);
+  await refresh.click();
+  await expect(page.getByRole("alert").filter({ hasText: tr("Run evidence could not be refreshed. Showing the last successful read.", "无法刷新运行证据，正在显示上次成功读取的内容。") })).toBeVisible({ timeout: 10000 });
+  await expect(page.getByRole("status").filter({ hasText: tr("What is shown may be out of date. It is refreshed automatically, or use Refresh.", "所显示的内容可能不是最新，系统会自动刷新，也可以使用刷新按钮。") })).toBeVisible();
+  await expect(page.getByRole("heading", { name: tr("Execution debugger", "执行调试器"), exact: true })).toBeVisible();
+  await expect(page.getByRole("main").locator("details")).toHaveCount(attempts.length);
+  await expect(comparison).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: chinese ? /已结束/ : /has finished/ })).toHaveCount(0);
   await context.setOffline(false);
   const events = await (await page.request.get(root + experimentID + "/events?after=0&limit=100")).json();
-  expect(events.has_more).toBe(false); expect(events.events.length).toBeGreaterThan(0);
-  let replayed = false; let resumed = false;
+  expect(events.has_more).toBe(false); expect(events.events.length).toBeGreaterThan(0); expect(events.next_after).toBeGreaterThan(0);
+  // Every read asks for the event page after the cursor it holds. A refresh
+  // starts again from the beginning; an incremental read continues from it.
+  // The first page is replaced by one that leaves the cursor where it was.
+  let replayed = false; const asked: number[] = [];
   const eventPattern = `**${root}${experimentID}/events?*`;
   await page.route(eventPattern, async route => {
     const after = Number(new URL(route.request().url()).searchParams.get("after"));
+    asked.push(after);
     if (!replayed) {
       replayed = true;
       await route.fulfill({ json: { ...events, events: [...events.events, ...events.events], next_after: 0 } });
     } else {
-      resumed = after >= events.next_after;
       await route.continue();
     }
   });
-  const refresh = page.getByRole("button", { name: tr("Refresh", "刷新"), exact: true });
-  if (await refresh.count()) await refresh.click();
-  else await page.getByRole("button", { name: tr("Retry", "重试"), exact: true }).click();
+  await refresh.click();
   await expect(comparison).toBeVisible();
   const timeline = page.locator("section.card").filter({ has: page.getByRole("heading", { name: tr("Event timeline", "事件时间线"), exact: true }) }).locator("ol > li");
+  // The replayed page lists every event twice and moves the cursor nowhere.
   await expect(timeline).toHaveCount(events.events.length);
-  // The replayed page keeps the cursor at 0, so resuming takes two incremental
-  // polls; settled runs poll every 10s.
-  await expect.poll(() => resumed, { timeout: 30000 }).toBe(true);
+  await expect(page.getByRole("status").filter({ hasText: chinese ? /已结束/ : /has finished/ })).toBeVisible();
+  // A settled run is not read again on its own. A refresh reads the event
+  // page from the beginning, and the page that was kept is replaced.
+  const refreshed = page.waitForResponse(response => response.url().includes(`/runs/${experimentID}/events?`));
+  await refresh.click();
+  await refreshed;
+  expect(asked).toEqual([0, 0]);
+  await expect(timeline).toHaveCount(events.events.length);
+  // Selecting an attempt reads again without starting over, so the event page
+  // is asked for after the cursor, and the run keeps its place.
+  await timeline.getByRole("button").filter({ hasNotText: opened ?? "" }).first().click();
+  await expect.poll(() => asked.length, { timeout: 10000 }).toBeGreaterThan(2);
+  // Selecting an attempt also makes the router read the page again, so
+  // later requests start over. The one the selection asked for comes first.
+  expect(asked[2]).toBe(events.next_after);
   await expect(timeline).toHaveCount(events.events.length);
   await expect(page.getByRole("main").locator("details")).toHaveCount(attempts.length);
   await expect(page.getByRole("heading", { name: tr("Run status: completed", "运行状态: 已完成"), exact: true })).toBeVisible();

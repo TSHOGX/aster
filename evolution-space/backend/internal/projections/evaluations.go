@@ -588,11 +588,17 @@ func (s *Store) RunnableEvaluations(ctx context.Context, after string, limit int
 
 // Terminal work remains discoverable until its central spending receipt is
 // acknowledged; a lost settlement response is retried with identical contents.
-func (s *Store) UnsettledEvaluations(ctx context.Context, limit int) ([]EvaluationWork, error) {
+//
+// Only work that holds a grant is returned. A job cancelled before central
+// authorized it never reserved spending, so it has nothing to settle and must
+// not occupy a settlement page. The cursor lets a job whose settlement keeps
+// failing be passed over until the caller wraps around to it, as
+// UnsettledGenerations does.
+func (s *Store) UnsettledEvaluations(ctx context.Context, after string, limit int) ([]EvaluationWork, error) {
 	if limit < 1 || limit > 100 {
 		return nil, fmt.Errorf("invalid settlement page")
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT group_id,id FROM evaluation_jobs j WHERE state IN('completed','error','canceled') AND NOT EXISTS(SELECT 1 FROM evaluation_settlements s WHERE s.job_id=j.id) ORDER BY id LIMIT ?`, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT group_id,id FROM evaluation_jobs j WHERE state IN('completed','error','canceled') AND json_extract(j.body,'$.grant') IS NOT NULL AND j.id>? AND NOT EXISTS(SELECT 1 FROM evaluation_settlements s WHERE s.job_id=j.id) ORDER BY id LIMIT ?`, after, limit)
 	if err != nil {
 		return nil, err
 	}

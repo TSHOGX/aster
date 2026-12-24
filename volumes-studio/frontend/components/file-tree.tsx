@@ -88,11 +88,22 @@ export function FileTree({
       setExpanded(new Set([""]));
     }
   }, [library, branch, version]);
+  // A new revision, which every save brings, does not empty the tree: what
+  // is shown stays until the page of each open folder has been read at the
+  // new revision. An empty tree for the time of the read would drop a menu
+  // that is being opened, or a click that lands in that moment. The pages of
+  // the folders that are closed are dropped, so a folder is read again when
+  // it is opened next: its page would otherwise show what it held before.
   useEffect(() => {
     const turn = ++generation.current;
     pending.current.clear();
-    setPages({});
     setError("");
+    const open = expanded;
+    setPages((old) => {
+      const kept: Record<string, Page<Entry>> = {};
+      for (const p of open) if (old[p]) kept[p] = old[p];
+      return kept;
+    });
     for (const p of expanded) void load(p);
     const pendingRequests = pending.current;
     return () => {

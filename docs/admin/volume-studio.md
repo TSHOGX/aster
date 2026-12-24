@@ -142,8 +142,13 @@ publication live in the **Review** tab; review links open it directly.
    Inspect the changed files and the **Integrated result** before approving. Each
    file side shows its exact commit, type, size and digest, with **Download exact
    file** for binary, oversized or text content. Directories and absent sides are
-   explicit. If a read fails, prior review evidence is cleared; **Reload integration
-   review** reloads the same pinned identity after access or connectivity returns.
+   explicit. If a read of the evidence fails, prior review evidence is cleared; **Reload
+   integration review** reloads the same pinned identity after access or connectivity
+   returns. While a publication is pending or being validated, its state is read every
+   two seconds. If one of those reads fails, the review and the last state stay on the
+   screen, marked as possibly out of date, and the next read is tried two seconds later.
+   **Publish accepted commit** stays disabled while a publication is pending or being
+   validated, and as long as the last state may be out of date.
    If preparation, composition, review, merge, evaluation request or publication is
    unconfirmed, **Recover integration operation** resends its exact original request,
    including after reloading this tab. Other mutations stay locked until it settles.
@@ -334,6 +339,12 @@ continue after browser logout.
 To edit a published version, use **Create branch from version**. It creates a
 separate working branch from that release's accepted commit and leaves existing
 drafts intact. The resulting changes still require review and merge.
+
+The **Versions** tab reads its list every two seconds while it is shown. If one of
+those reads fails, the list and the version that is open stay on the screen, marked
+as possibly out of date, until a read succeeds; **Refresh** reads the list at once.
+The list is dropped when the server says it may no longer be read or does not
+exist, and after a change of the filters when the read with the new filters fails.
 
 ## Import into Aster
 

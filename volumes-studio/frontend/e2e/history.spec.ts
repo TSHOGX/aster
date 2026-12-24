@@ -1,14 +1,12 @@
 import {test,expect} from "@playwright/test";
-const origin="https://127.0.0.1:18443";
+import { collectPageErrors } from "./page-errors";
+import { openStudio } from "./fixture";
 for(const width of [390,1440])test(`immutable history and snapshot comparison at ${width}px`,async({page})=>{
  await page.setViewportSize({width,height:900});
- const errors:string[]=[];page.on("pageerror", e => { if (!e.message.endsWith("due to access control checks.")) errors.push(e.message); });
- expect((await page.request.post(`${origin}/api/auth/login`,{headers:{Origin:origin},data:{username:"studio-admin",password:"browser-fixture-password"}})).ok()).toBeTruthy();
- await page.goto("/volumes-studio/");await page.getByRole("link",{name:"Sign in",exact:true}).click();
- const session=await(await page.request.get("/volumes-studio/api/v1/session")).json();
- const headers={Origin:origin,"X-CSRF-Token":session.csrf};
- const created=await page.request.post("/volumes-studio/api/v1/libraries",{headers,data:{request_id:crypto.randomUUID(),name:`History ${crypto.randomUUID()}`}});
- expect(created.ok()).toBeTruthy();const library=await created.json();
+ const errors=collectPageErrors(page);
+ const studio=await openStudio(page);
+ const {headers,grant,language}=studio;
+ const library=await studio.library(`History ${crypto.randomUUID()}`);
  // The creating administrator already owns the library.
  const root=`/volumes-studio/api/v1/libraries/${library.id}`;
  const post=async(path:string,data:object)=>{const response=await page.request.post(root+path,{headers,data});expect(response.ok(),await response.text()).toBeTruthy();return response.json();};
@@ -50,22 +48,19 @@ for(const width of [390,1440])test(`immutable history and snapshot comparison at
  await expect(history.getByLabel("Target commit",{exact:true})).toHaveValue(second.commit_id);
  await history.getByRole("button",{name:"note.md · changed",exact:true}).click();
  await expect(history.getByLabel("File differences")).not.toContainText("Later mutable draft");
- const account=await(await page.request.get("/api/auth/session")).json();
- const language=async(value:string)=>{const saved=await(await page.request.get("/api/me/preferences")).json();expect((await page.request.patch("/api/me/preferences",{headers:{Origin:origin},data:{expected_revision:saved.revision,language:value}})).ok()).toBeTruthy();await page.evaluate(id=>window.dispatchEvent(new StorageEvent("storage",{key:`account-appearance:${id}`})),account.id);};
  try {
   await language("zh");await expect(page.getByRole("region",{name:"提交历史与比较",exact:true})).toBeVisible();
   await expect(page.getByLabel("基准提交",{exact:true})).toHaveValue(first.commit_id);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
  }finally{await language("en");}
  // Current authority failure removes loaded history, file metadata and content.
- const access=async(effect:string,revision:number)=>expect((await page.request.post("/api/admin/studio-grants",{headers:{Origin:origin},data:{request_id:crypto.randomUUID(),kind:"account",subject_id:session.subject,library_id:library.id,action:"volume.read",effect,expected_revision:revision}})).ok()).toBe(true);
- await access("deny",1);
+ await grant("volume.read","deny",1,library);
  await history.getByRole("button",{name:"Compare snapshots",exact:true}).click();
  await expect(history.getByRole("alert")).toContainText("History is unavailable.");
  await expect(history.getByText("First checkpoint",{exact:true})).toHaveCount(0);
  await expect(history.getByRole("region",{name:"Snapshot file comparison",exact:true})).toHaveCount(0);
  expect((await page.request.get(`${root}/commits/${first.commit_id}/content?path=note.md`)).status()).toBe(403);
- await access("allow",2);
+ await grant("volume.read","allow",2,library);
  await history.getByRole("button",{name:"Retry",exact:true}).click();
  await expect(history.getByText("First checkpoint",{exact:true})).toBeVisible();
  await history.getByRole("button",{name:"note.md · changed",exact:true}).click();

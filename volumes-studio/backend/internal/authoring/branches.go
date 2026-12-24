@@ -38,7 +38,7 @@ func (s *Store) authorizeLibrary(ctx context.Context, a Actor, library, action s
 	if s.config.Authority == nil {
 		return ErrAuthority
 	}
-	decision, err := s.config.Authority.Authorize(ctx, evolution.AccessRequest{Principal: evolution.Principal{Issuer: a.Issuer, Subject: a.Subject, Kind: "human"}, LibraryID: library, Action: action})
+	decision, err := s.authority().Authorize(ctx, evolution.AccessRequest{Principal: evolution.Principal{Issuer: a.Issuer, Subject: a.Subject, Kind: "human"}, LibraryID: library, Action: action})
 	if err != nil {
 		return err
 	}
@@ -65,6 +65,31 @@ func (s *Store) branch(ctx context.Context, library, id string) (Branch, error) 
 	}
 	b.Head, err = r.Head(ctx, "refs/heads/"+id)
 	return b, err
+}
+
+// branchHeads fills in the head of each branch. The heads are read with one
+// call for the page: a call per branch kept the store lock for as long as
+// there were branches to read.
+func (s *Store) branchHeads(ctx context.Context, library string, page []Branch) error {
+	if len(page) == 0 {
+		return nil
+	}
+	repo, err := s.historyRepository(ctx, library)
+	if err != nil {
+		return err
+	}
+	heads, err := repo.Heads(ctx, "refs/heads")
+	if err != nil {
+		return err
+	}
+	for i := range page {
+		// A branch of the page that has no ref is a fault, as it was when each
+		// head was read alone.
+		if page[i].Head, err = history.HeadOf(heads, "refs/heads/"+page[i].ID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // CreateBranch copies an exact immutable snapshot into isolated saved draft state.

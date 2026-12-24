@@ -60,11 +60,41 @@ func readEvaluationConnections(path string) (map[string]evaluator.Connection, er
 	}
 	return connections, nil
 }
+
+// settleEvaluations settles one page of finished work that holds a grant.
+// The cursor is the caller's, held across ticks: it advances past a job whose
+// central settlement fails, so one unreachable job cannot hold back the rest,
+// and returns to the start once a page comes back empty.
+func settleEvaluations(ctx context.Context, store *projections.Store, authority *identity.ProjectionAuthority, after string) string {
+	settled, err := store.UnsettledEvaluations(ctx, after, 10)
+	if err != nil {
+		return after
+	}
+	if len(settled) == 0 {
+		return ""
+	}
+	for _, item := range settled {
+		after = item.JobID
+		job, err := store.Evaluation(ctx, item.GroupID, item.JobID)
+		if err != nil || job.Grant == nil {
+			continue
+		}
+		completion, err := store.EvaluationResult(ctx, item.GroupID, item.JobID)
+		if err != nil {
+			continue
+		}
+		if err = authority.SettleEvaluation(ctx, *job.Grant, completion); err == nil {
+			_ = store.AcknowledgeEvaluationSettlement(ctx, item.GroupID, item.JobID)
+		}
+	}
+	return after
+}
 func runEvaluations(ctx context.Context, store *projections.Store, authority *identity.ProjectionAuthority, connections map[string]evaluator.Connection) {
 	worker := evaluator.Worker{Store: store, ID: "evaluation-worker", Authority: evaluator.CentralAuthority{Store: store, Identity: authority}, Providers: evaluator.HTTPRegistry{Catalog: store, Connections: connections}}
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	after := ""
+	settlementAfter := ""
 	for {
 		select {
 		case <-ctx.Done():
@@ -84,22 +114,9 @@ func runEvaluations(ctx context.Context, store *projections.Store, authority *id
 				after = item.JobID
 			}
 		}
-		settled, err := store.UnsettledEvaluations(ctx, 10)
-		if err != nil {
-			continue
-		}
-		for _, item := range settled {
-			job, err := store.Evaluation(ctx, item.GroupID, item.JobID)
-			if err != nil || job.Grant == nil {
-				continue
-			}
-			completion, err := store.EvaluationResult(ctx, item.GroupID, item.JobID)
-			if err != nil {
-				continue
-			}
-			if err = authority.SettleEvaluation(ctx, *job.Grant, completion); err == nil {
-				_ = store.AcknowledgeEvaluationSettlement(ctx, item.GroupID, item.JobID)
-			}
+		settlementAfter = settleEvaluations(ctx, store, authority, settlementAfter)
+		if ctx.Err() != nil {
+			return
 		}
 	}
 }

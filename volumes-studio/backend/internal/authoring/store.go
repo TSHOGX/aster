@@ -37,6 +37,10 @@ var (
 	ErrAuthority = errors.New("principal_authority_required")
 )
 
+// schema is the current content library schema. A database is created with
+// it or verified against the exact text of it; one written by another
+// release is refused and not converted.
+//
 //go:embed schema.sql
 var schema string
 
@@ -140,6 +144,9 @@ func Open(ctx context.Context, c Config) (*Store, error) {
 	if err = s.reconcileUploads(ctx); err != nil {
 		return fail(err)
 	}
+	if err = s.reconcileRunResultClaims(ctx); err != nil {
+		return fail(err)
+	}
 	if err = s.reconcileRunResults(ctx); err != nil {
 		return fail(err)
 	}
@@ -156,6 +163,9 @@ func Open(ctx context.Context, c Config) (*Store, error) {
 		if err = s.seedSharedAssets(ctx); err != nil {
 			return fail(err)
 		}
+	}
+	if err = s.reconcileClaims(ctx); err != nil {
+		return fail(err)
 	}
 	if err = s.reconcileLibraryHistory(ctx); err != nil {
 		return fail(err)
@@ -444,10 +454,229 @@ type CreateInput struct {
 	Profile     string `json:"profile,omitempty"`
 }
 
+// Create adds a library and records its creator as its owner centrally.
+//
+// The owner claim is a remote call, so it is made with the store lock
+// released: holding the lock across it would stall every other Studio
+// request for as long as the identity service takes to answer.
+//
+// The library ID is decided and recorded before the claim is made. A
+// request that is retried after a failed claim or a crash therefore
+// claims the same ID again instead of creating a second central owner
+// grant for a library that was never created. A claim row that is still
+// open when the store is next opened is completed by reconcileClaims.
 func (s *Store) Create(ctx context.Context, a Actor, input CreateInput) (Library, error) {
 	if !validText(input.Name, 200) || strings.TrimSpace(input.Name) == "" || strings.TrimSpace(input.Name) != input.Name || !validText(input.Description, 4000) || input.Profile != "" && input.Profile != manifest.Profile && input.Profile != manifest.SharedAssetsProfile {
 		return Library{}, ErrInvalid
 	}
+	body := requestDigest("create", "", input)
+	if !a.valid() || !manifest.ValidID(input.RequestID) {
+		return Library{}, ErrInvalid
+	}
+	principal := evolution.Principal{Issuer: a.Issuer, Subject: a.Subject, Kind: "human"}
+	// Step one, under the lock: the result of an earlier attempt of this
+	// request, or a library ID for it recorded as an open claim.
+	s.mu.Lock()
+	if s.poisoned {
+		s.mu.Unlock()
+		return Library{}, ErrBusy
+	}
+	l, done, err := s.beginClaim(ctx, a, input, body)
+	s.mu.Unlock()
+	if err != nil || done {
+		return l, err
+	}
+	if l.Profile == "" {
+		l.Profile = manifest.Profile
+	}
+	// Step two, with the lock released: the owner claim.
+	if s.config.Owners != nil {
+		if err = s.owners().ClaimLibrary(ctx, principal, l.ID); err != nil {
+			// The row is marked by how the claim ended, which decides whether
+			// the name is free again. If the update fails, the row keeps
+			// saying the claim is in progress, and the name stays taken until
+			// the store is next opened, which finishes the claim either way.
+			// The update is detached from the request, so a client that
+			// disconnects cannot leave the name taken for that reason.
+			_ = settle(ctx, func(ctx context.Context) error {
+				return s.endClaim(ctx, a, input.RequestID, err)
+			})
+			return Library{}, err
+		}
+	}
+	// Step three, under the lock: the library itself.
+	return s.finishClaim(ctx, a, input, body, l)
+}
+
+// beginClaim decides the library ID for a create request and records it as
+// an open claim. It reports done=true when an earlier attempt of the request
+// has already created the library, and returns that library.
+func (s *Store) beginClaim(ctx context.Context, a Actor, input CreateInput, body string) (l Library, done bool, err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Library{}, false, err
+	}
+	defer tx.Rollback()
+	if replay, err := receipt(ctx, tx, a, input.RequestID, body, &l); err != nil || replay {
+		return l, true, err
+	}
+	// The name is checked before an open claim is reused, so a request whose
+	// first attempt failed does not take a name another library has taken
+	// since.
+	var exists int
+	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM libraries WHERE name=?", input.Name).Scan(&exists); err != nil {
+		return Library{}, false, err
+	}
+	if exists != 0 {
+		return Library{}, false, ErrConflict
+	}
+	// A name is also taken while a claim for it is open: while the request
+	// is waiting on the owner service, or after the store stopped before the
+	// library was written. The owner claim is made with the lock released, so
+	// a second request for the same name can begin before the first has
+	// written its library. It is refused here, before it claims anything of
+	// its own: were it allowed to claim, the owner service would hold a
+	// grant for the library of the request that loses, and nothing releases
+	// such a grant. The request's own claim is not in its way, as a request
+	// that is retried finds it below.
+	var claiming int
+	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM library_claims WHERE state='claiming' AND json_extract(request,'$.name')=? AND NOT (issuer=? AND subject=? AND request_id=?)", input.Name, a.Issuer, a.Subject, input.RequestID).Scan(&claiming); err != nil {
+		return Library{}, false, err
+	}
+	if claiming != 0 {
+		return Library{}, false, ErrConflict
+	}
+	// An earlier attempt of this request may have recorded an ID before the
+	// claim failed or the process stopped. Reuse it, so one request owns one
+	// library ID. The request is stored with the ID, so the library can be
+	// completed from the claim row alone after a crash. A row that is not
+	// claiming is claiming again from here.
+	var id string
+	err = tx.QueryRowContext(ctx, "SELECT library_id FROM library_claims WHERE issuer=? AND subject=? AND request_id=?", a.Issuer, a.Subject, input.RequestID).Scan(&id)
+	switch {
+	case err == nil:
+		if _, err = tx.ExecContext(ctx, "UPDATE library_claims SET state='claiming' WHERE issuer=? AND subject=? AND request_id=? AND state<>'claimed' AND state<>'claiming'", a.Issuer, a.Subject, input.RequestID); err != nil {
+			return Library{}, false, err
+		}
+	case errors.Is(err, sql.ErrNoRows):
+		raw, err := json.Marshal(input)
+		if err != nil {
+			return Library{}, false, err
+		}
+		id = randomID()
+		if _, err = tx.ExecContext(ctx, "INSERT INTO library_claims(issuer,subject,request_id,library_id,request,state,created_at) VALUES(?,?,?,?,?,'claiming',?)", a.Issuer, a.Subject, input.RequestID, id, raw, s.now().Unix()); err != nil {
+			return Library{}, false, err
+		}
+	default:
+		return Library{}, false, err
+	}
+	l = Library{ID: id, Name: input.Name, Description: input.Description, Profile: input.Profile, MetadataRevision: 1}
+	if err = tx.Commit(); err != nil {
+		return Library{}, false, err
+	}
+	return l, false, nil
+}
+
+// reconcileClaims completes the libraries whose owner claim was made but
+// whose row was not written, because the process stopped between the two.
+// The owner claim is idempotent for one library ID and one owner, so the
+// claim is made again for each open claim before its library is written.
+// Like Create, it makes the remote call with the lock released and writes
+// under the lock.
+//
+// A claim the owner service refuses is abandoned, so one request that can no
+// longer succeed does not stop the store from opening. A claim the owner
+// service could not be reached for stays open and is retried at the next open.
+func (s *Store) reconcileClaims(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, "SELECT issuer,subject,request_id,library_id,request FROM library_claims WHERE state='claiming' ORDER BY created_at,library_id")
+	if err != nil {
+		return err
+	}
+	type openClaim struct {
+		actor   Actor
+		request string
+		library string
+		input   CreateInput
+	}
+	open := []openClaim{}
+	for rows.Next() {
+		var c openClaim
+		var raw []byte
+		if err = rows.Scan(&c.actor.Issuer, &c.actor.Subject, &c.request, &c.library, &raw); err != nil {
+			rows.Close()
+			return err
+		}
+		if err = json.Unmarshal(raw, &c.input); err != nil {
+			rows.Close()
+			return err
+		}
+		open = append(open, c)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, c := range open {
+		if c.input.RequestID != c.request {
+			return fmt.Errorf("library claim %s does not match its request", c.request)
+		}
+		if s.config.Owners != nil {
+			err = s.owners().ClaimLibrary(ctx, evolution.Principal{Issuer: c.actor.Issuer, Subject: c.actor.Subject, Kind: "human"}, c.library)
+			if errors.Is(err, ErrAuthority) {
+				if err = s.abandonClaim(ctx, c.actor, c.request); err != nil {
+					return err
+				}
+				continue
+			}
+			if err != nil {
+				return err
+			}
+		}
+		l := Library{ID: c.library, Name: c.input.Name, Description: c.input.Description, Profile: c.input.Profile, MetadataRevision: 1}
+		if l.Profile == "" {
+			l.Profile = manifest.Profile
+		}
+		// A name taken since the claim was opened, by a library renamed to it,
+		// abandons the claim in finishClaim.
+		if _, err = s.finishClaim(ctx, c.actor, c.input, requestDigest("create", "", c.input), l); err != nil && !errors.Is(err, ErrConflict) {
+			return err
+		}
+	}
+	return nil
+}
+
+// endClaim records how the owner claim of a request ended without a library.
+// It runs after the claim call returned an error, outside the store lock.
+//
+// A claim the owner service refused is over: the row is marked refused, so the
+// name is free for other requests, and it stays so that a retry of the request
+// claims the same library ID and no other. A claim that failed for any other
+// reason, such as an unreachable owner service or a cancelled request, may
+// have been granted. Its row is left open: the name stays taken, and the
+// library is completed, or the claim is found refused, when the store is next
+// opened.
+func (s *Store) endClaim(ctx context.Context, a Actor, request string, cause error) error {
+	if !errors.Is(cause, ErrAuthority) {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, "UPDATE library_claims SET state='refused' WHERE issuer=? AND subject=? AND request_id=? AND state='claiming'", a.Issuer, a.Subject, request)
+	return err
+}
+
+// abandonClaim keeps a claim whose library cannot be completed and stops
+// retrying it. The row stays, so its request ID is never given a second
+// library ID.
+func (s *Store) abandonClaim(ctx context.Context, a Actor, request string) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE library_claims SET state='abandoned' WHERE issuer=? AND subject=? AND request_id=? AND state='claiming'", a.Issuer, a.Subject, request)
+	return err
+}
+
+// finishClaim inserts the library an open claim reserved and records its
+// receipt. It is the last step of Create and of reconcileClaims, so a library
+// is completed the same way whether its request is still running or was
+// interrupted before this step.
+func (s *Store) finishClaim(ctx context.Context, a Actor, input CreateInput, body string, l Library) (Library, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.poisoned {
@@ -458,38 +687,43 @@ func (s *Store) Create(ctx context.Context, a Actor, input CreateInput) (Library
 		return Library{}, err
 	}
 	defer tx.Rollback()
-	var l Library
-	body := requestDigest("create", "", input)
-	if replay, err := receipt(ctx, tx, a, input.RequestID, body, &l); err != nil || replay {
-		return l, err
+	var replay Library
+	if done, err := receipt(ctx, tx, a, input.RequestID, body, &replay); err != nil || done {
+		return replay, err
 	}
-	var exists int
-	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM libraries WHERE name=?", input.Name).Scan(&exists); err != nil {
-		return l, err
+	// The name is checked here as well as when the claim is opened. This is the
+	// one place a library row is written. Another library may have taken the
+	// name by being renamed to it, which does not wait for an open claim. The
+	// claim is abandoned with the refusal, in the same transaction, so it does
+	// not keep the name taken.
+	var taken int
+	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM libraries WHERE name=? AND id<>?", l.Name, l.ID).Scan(&taken); err != nil {
+		return Library{}, err
 	}
-	if exists != 0 {
-		return l, ErrConflict
-	}
-	l = Library{ID: randomID(), Name: input.Name, Description: input.Description, Profile: input.Profile, MetadataRevision: 1}
-	if s.config.Owners != nil {
-		if err = s.config.Owners.ClaimLibrary(ctx, evolution.Principal{Issuer: a.Issuer, Subject: a.Subject, Kind: "human"}, l.ID); err != nil {
+	if taken != 0 {
+		if _, err = tx.ExecContext(ctx, "UPDATE library_claims SET state='abandoned' WHERE issuer=? AND subject=? AND request_id=? AND library_id=? AND state='claiming'", a.Issuer, a.Subject, input.RequestID, l.ID); err != nil {
 			return Library{}, err
 		}
-	}
-	if l.Profile == "" {
-		l.Profile = manifest.Profile
+		return Library{}, errors.Join(ErrConflict, tx.Commit())
 	}
 	if _, err = tx.ExecContext(ctx, "INSERT INTO libraries(id,name,description,profile,issuer,subject,created_at) VALUES(?,?,?,?,?,?,?)", l.ID, l.Name, l.Description, l.Profile, a.Issuer, a.Subject, s.now().Unix()); err != nil {
-		return l, err
+		return Library{}, err
+	}
+	changed, err := tx.ExecContext(ctx, "UPDATE library_claims SET state='claimed' WHERE issuer=? AND subject=? AND request_id=? AND library_id=?", a.Issuer, a.Subject, input.RequestID, l.ID)
+	if err != nil {
+		return Library{}, err
+	}
+	if count, err := changed.RowsAffected(); err != nil || count != 1 {
+		return Library{}, ErrConflict
 	}
 	if err = s.record(ctx, tx, a, input.RequestID, body, "library.create", l.ID, 1, l); err != nil {
-		return l, err
+		return Library{}, err
 	}
 	if err = initializeMergePolicy(ctx, tx, l.ID); err != nil {
-		return l, err
+		return Library{}, err
 	}
 	if err = tx.Commit(); err != nil {
-		return l, err
+		return Library{}, err
 	}
 	if err = settle(ctx, func(ctx context.Context) error { _, err := s.bootstrapHistory(ctx, l.ID, l.Profile); return err }); err != nil {
 		s.poisoned = true

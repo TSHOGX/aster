@@ -23,13 +23,30 @@ test("unrelated writes skip the selected body; rotations preserve representation
         ),
       data,
     );
+  // When the file is opened, the page reads it and lists its folders several
+  // times on its own, the last of them with the validation that the file
+  // watch makes when it attaches. Which folder it lists last depends on the
+  // order of the events, so the baseline waits for the validation and then
+  // until no read has arrived for a moment.
+  let contentReads = 0;
+  const validated = page.waitForResponse(
+    (response) =>
+      response.url().includes("/files/content?path=reports%2Fsummary.md") &&
+      response.request().method() === "GET" &&
+      ++contentReads === 3,
+  );
+  const settled = validated.then(async () => {
+    for (let last = -1; last !== f.calls.length; ) {
+      last = f.calls.length;
+      await page.waitForTimeout(200);
+    }
+  });
   await page.goto("/?project=battery&session=analysis");
   await page.getByRole("link", { name: "the research report" }).click();
   await expect(page.locator(".file-markdown")).toContainText(
     "Cycle performance report",
   );
-  // Measure after the initial consumer baseline validation has settled.
-  await page.waitForTimeout(300);
+  await settled;
   const count = await urls();
   const reads = () =>
     f.calls.filter(
@@ -42,6 +59,7 @@ test("unrelated writes skip the selected body; rotations preserve representation
       operation: "write",
       entry_type: "file",
     });
+  // A time in which the unrelated writes must not cause a content read.
   await page.waitForTimeout(300);
   expect(reads()).toBe(initial);
   for (let i = 0; i < 2; i++) {
@@ -52,6 +70,7 @@ test("unrelated writes skip the selected body; rotations preserve representation
         }),
       ),
     );
+    // A time in which a rotation must not read the file or create a URL.
     await page.waitForTimeout(200);
     expect(reads()).toBe(initial);
     expect(await urls()).toBe(count);
@@ -65,6 +84,7 @@ test("unrelated writes skip the selected body; rotations preserve representation
     .fill("local unsaved draft");
   await emit("connection-error");
   await emit({ reset: true, reason: "attachment" });
+  // A time in which a reset while disconnected must not mark the draft changed.
   await page.waitForTimeout(300);
   await expect(
     page.getByText("Files changed. Your unsaved text has been kept.", {
@@ -133,13 +153,35 @@ test("conversation hints leave sibling sessions, terminals and files alone", asy
   page,
 }) => {
   const fixture = await workspaceFixture(page);
+  // When the file is opened, the page reads it and lists its folders several
+  // times on its own, the last of them with the validation that the file
+  // watch makes when it attaches. Which folder it lists last depends on the
+  // order of the events, so the baseline waits for the validation and then
+  // until no read has arrived for a moment.
+  let contentReads = 0;
+  const validated = page.waitForResponse(
+    (response) =>
+      response.url().includes("/files/content?path=reports%2Fsummary.md") &&
+      response.request().method() === "GET" &&
+      ++contentReads === 3,
+  );
+  const settled = validated.then(async () => {
+    for (let last = -1; last !== fixture.calls.length; ) {
+      last = fixture.calls.length;
+      await page.waitForTimeout(200);
+    }
+  });
   await page.goto("/?project=battery&session=analysis");
   await page.getByRole("link", { name: "the research report" }).click();
   await expect(page.locator(".file-markdown")).toContainText(
     "Cycle performance report",
   );
-  await page.waitForTimeout(1000);
+  // The baseline is taken after the validation, which is a read of the file.
+  await settled;
   const before = fixture.calls.length;
+  // The turn navigator reads its index on its own rhythm, which a hint does
+  // not change, so its reads are left out of what is compared.
+  const caused = () => fixture.calls.slice(before).filter((c) => !c.path.endsWith("/turn-index"));
   await page.evaluate(() =>
     window.dispatchEvent(
       new CustomEvent("fixture-resource-event", {
@@ -147,8 +189,9 @@ test("conversation hints leave sibling sessions, terminals and files alone", asy
       }),
     ),
   );
+  // A time in which a hint for another session must not cause a request.
   await page.waitForTimeout(150);
-  expect(fixture.calls.slice(before)).toEqual([]);
+  expect(caused()).toEqual([]);
   await page.evaluate(() =>
     window.dispatchEvent(
       new CustomEvent("fixture-resource-event", {
@@ -156,8 +199,8 @@ test("conversation hints leave sibling sessions, terminals and files alone", asy
       }),
     ),
   );
-  await expect.poll(() => fixture.calls.length).toBeGreaterThan(before);
-  expect(fixture.calls.slice(before).map((c) => c.path)).toEqual([
+  await expect.poll(() => caused().length).toBeGreaterThan(0);
+  expect(caused().map((c) => c.path)).toEqual([
     "/api/projects/battery/sessions/analysis/view/head",
   ]);
 });

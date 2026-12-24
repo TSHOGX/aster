@@ -328,6 +328,44 @@ func (r *Repository) Head(ctx context.Context, ref string) (string, error) {
 	b, e := r.command(ctx, nil, "show-ref", "--verify", "--hash", ref)
 	return strings.TrimSpace(string(b)), e
 }
+
+// Heads returns the commit that every ref under a prefix points to, read with
+// one call. A ref that is missing is missing from the map; a caller that
+// expects it should fail on its own, as Head does.
+func (r *Repository) Heads(ctx context.Context, prefix string) (map[string]string, error) {
+	if !validRef(prefix) {
+		return nil, fmt.Errorf("invalid ref")
+	}
+	out, err := r.command(ctx, nil, "for-each-ref", "--format=%(objectname) %(refname)", prefix+"/")
+	if err != nil {
+		return nil, err
+	}
+	heads := map[string]string{}
+	for len(out) > 0 {
+		line := out
+		if i := bytes.IndexByte(out, '\n'); i >= 0 {
+			line, out = out[:i], out[i+1:]
+		} else {
+			out = nil
+		}
+		oid, ref, ok := strings.Cut(string(line), " ")
+		if !ok || !validOID(oid) || !validRef(ref) {
+			return nil, fmt.Errorf("unexpected ref listing")
+		}
+		heads[ref] = oid
+	}
+	return heads, nil
+}
+
+// HeadOf returns the commit a ref points to in what Heads read. A ref that
+// is missing from it is a fault, as it is for Head.
+func HeadOf(heads map[string]string, ref string) (string, error) {
+	oid, ok := heads[ref]
+	if !ok {
+		return "", fmt.Errorf("ref %s has no head", ref)
+	}
+	return oid, nil
+}
 func (r *Repository) CompareAndSwap(ctx context.Context, ref, old, next string) error {
 	if !validRef(ref) || !validOID(next) || (old != "" && !validOID(old)) {
 		return fmt.Errorf("invalid ref update")

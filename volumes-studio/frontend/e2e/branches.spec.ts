@@ -1,17 +1,12 @@
 import { test, expect } from "@playwright/test";
+import { collectPageErrors } from "./page-errors";
+import { openCommitPanel, openReview } from "./library-views";
+import { openStudio, origin } from "./fixture";
 test.use({ viewport: process.env.STUDIO_NARROW === "1" ? { width: 390, height: 844 } : { width: 1440, height: 1000 } });
-const origin = "https://127.0.0.1:18443";
 test("branch creation and selection use real scoped authority", async ({ page }) => {
-  const login = await page.request.post(`${origin}/api/auth/login`, { headers: { Origin: origin }, data: { username: "studio-admin", password: "browser-fixture-password" } });
-  expect(login.ok()).toBeTruthy();
-  await page.goto("/volumes-studio/");
-  await page.getByRole("link", { name: "Sign in", exact: true }).click();
-  await expect(page.getByRole("button", { name: "New library", exact: true })).toBeVisible();
-  const session = await (await page.request.get("/volumes-studio/api/v1/session")).json();
-  const headers = { Origin: origin, "X-CSRF-Token": session.csrf };
-  const created = await page.request.post("/volumes-studio/api/v1/libraries", { headers, data: { request_id: crypto.randomUUID(), name: `Branch browser fixture ${crypto.randomUUID()}` } });
-  expect(created.ok(), await created.text()).toBeTruthy();
-  const library = await created.json();
+  const studio = await openStudio(page);
+  const headers = studio.headers;
+  const library = await studio.library(`Branch browser fixture ${crypto.randomUUID()}`);
   // Creating a library grants its creator every Studio action; no self-grant is needed.
   await page.goto(`/volumes-studio/libraries/${library.id}`);
   { const opener = page.getByRole("button", { name: "New branch", exact: true }); await expect(opener).toBeVisible(); if (await opener.getAttribute("aria-expanded") === "false") await opener.click(); } await page.getByLabel("New branch name", { exact: true }).fill("Human edits");
@@ -31,16 +26,16 @@ test("branch creation and selection use real scoped authority", async ({ page })
   await editor.fill("Reviewed lesson from a branch.");
   await page.getByRole("button", { name: "Save file", exact: true }).click();
   await expect(page.getByText("Unsaved editor changes are excluded from this commit.")).toHaveCount(0);
-  { const opener = page.getByRole("button", { name: "Commit changes", exact: true }); await expect(opener).toBeVisible(); if (await opener.getAttribute("aria-expanded") === "false") await opener.click(); } await page.getByLabel("Commit message", { exact: true }).fill("Add reviewed lesson");
+  await openCommitPanel(page); await page.getByLabel("Commit message", { exact: true }).fill("Add reviewed lesson");
   await page.getByRole("button", { name: "Commit saved draft", exact: true }).click();
   await expect(page.getByRole("status").filter({ hasText: "Committed saved revision" })).toBeVisible();
-  await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
   await page.getByRole("button", { name: "Prepare integration", exact: true }).click();
   await expect(page.getByText("Ready for expert review", { exact: false })).toBeVisible();
   await page.getByRole("button", { name: "added: lesson.md", exact: true }).click();
   await expect(page.locator("pre").filter({ hasText: "Reviewed lesson from a branch." })).toBeVisible();
   await page.getByLabel("Review rationale", { exact: true }).fill("Verified result");
-  await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
   await page.getByRole("button", { name: "Approve integration", exact: true }).click();
   await page.getByRole("button", { name: "Merge approved integration", exact: true }).click(); await page.getByRole("dialog", { name: "Merge into main" }).getByRole("button", { name: "Merge", exact: true }).click();
   await expect(page.getByText("Acceptance is complete. Publishing creates a version; it does not deploy to Projects.")).toBeVisible();
@@ -68,7 +63,7 @@ test("branch creation and selection use real scoped authority", async ({ page })
   await post(`/branches/${competing.id}/commits`, { request_id: crypto.randomUUID(), expected_revision: 2, expected_head: competing.head, message: "Competing candidate" });
   await page.goto(`/volumes-studio/libraries/${library.id}?branch=${competing.id}`);
   await expect(page.getByRole("combobox", { name: "Working branch", exact: true })).toHaveValue(competing.id);
-  await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
   await page.getByRole("button", { name: "Prepare integration", exact: true }).click();
   const conflicts = page.getByRole("region", { name: "Resolve merge conflicts", exact: true });
   await expect(conflicts).toBeVisible();
@@ -82,7 +77,7 @@ test("branch creation and selection use real scoped authority", async ({ page })
   await expect(conflicts.getByText("Resolution saved", { exact: false })).toBeVisible();
   await conflicts.getByRole("button", { name: "Prepare resolved integration", exact: true }).click();
   await expect(page.getByRole("button", { name: "Merge approved integration", exact: true })).toBeDisabled();
-  await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
   await page.getByRole("button", { name: "Approve integration", exact: true }).click();
   await page.getByRole("button", { name: "Merge approved integration", exact: true }).click(); await page.getByRole("dialog", { name: "Merge into main" }).getByRole("button", { name: "Merge", exact: true }).click();
   await expect(page.getByText("Acceptance is complete. Publishing creates a version; it does not deploy to Projects.")).toBeVisible();
@@ -90,17 +85,11 @@ test("branch creation and selection use real scoped authority", async ({ page })
 });
 
 test("non-admin experts enter with scoped grants and cannot create or merge libraries", async ({ page, browser }) => {
-  const login = await page.request.post(`${origin}/api/auth/login`, {headers:{Origin:origin},data:{username:"studio-admin",password:"browser-fixture-password"}});
-  expect(login.ok()).toBeTruthy();
-  await page.goto("/volumes-studio/");
-  await page.getByRole("link",{name:"Sign in",exact:true}).click();
-  const session=await (await page.request.get("/volumes-studio/api/v1/session")).json();
+  const studio = await openStudio(page);
+  const { request, session, headers } = studio;
   expect(session.can_create_library).toBe(true);
-  const headers={Origin:origin,"X-CSRF-Token":session.csrf};
-  const created=await page.request.post("/volumes-studio/api/v1/libraries",{headers,data:{request_id:crypto.randomUUID(),name:`Expert review ${crypto.randomUUID()}`}});
-  expect(created.ok(),await created.text()).toBeTruthy();
-  const library=await created.json();
-  const userResponse=await page.request.post("/api/admin/users",{headers:{Origin:origin},data:{request_id:crypto.randomUUID(),username:`expert-${crypto.randomUUID()}`,display_name:"Scoped expert",role:"user",group_ids:[]}});
+  const library=await studio.library(`Expert review ${crypto.randomUUID()}`);
+  const userResponse=await request.post("/api/admin/users",{headers:{Origin:origin},data:{request_id:crypto.randomUUID(),username:`expert-${crypto.randomUUID()}`,display_name:"Scoped expert",role:"user",group_ids:[]}});
   expect(userResponse.status(),await userResponse.text()).toBe(201);
   const user=await userResponse.json();
   const grant=async(subject:string,action:string,effect="allow",revision=0)=>{
@@ -137,11 +126,11 @@ test("non-admin experts enter with scoped grants and cannot create or merge libr
     await expert.goto(`/volumes-studio/libraries/${library.id}?branch=${branch.id}&integration=${encodeURIComponent(prepared.digest)}`);
     await expert.getByRole("button",{name:"added: lesson.md",exact:true}).click();
     await expect(expert.locator("pre").filter({hasText:"Exact candidate for expert review"})).toBeVisible();
-    await expert.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(expert);
     await expert.getByRole("button",{name:"Approve integration",exact:true}).click();
     await expect(expert.getByRole("button",{name:"Merge approved integration",exact:true})).toBeEnabled();
     await expert.getByRole("button",{name:"Merge approved integration",exact:true}).click(); await expert.getByRole("dialog", { name: "Merge into main" }).getByRole("button", { name: "Merge", exact: true }).click();
-    await expert.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(expert);
     await expect(expert.getByRole("region",{name:"Integration review",exact:true}).getByRole("alert")).toBeVisible();
     const unchanged=await (await page.request.get(root+"/main")).json();expect(unchanged.commit_id).toBe(main.commit_id);
     await grant(user.user.id,"volume.read","deny",1);
@@ -151,16 +140,10 @@ test("non-admin experts enter with scoped grants and cannot create or merge libr
 
 for (const width of [390, 1440]) test(`browser composes selected paths and later accepts deferred work at ${width}px`, async ({ page }) => {
   await page.setViewportSize({ width, height: 1000 });
-  const errors: string[] = []; page.on("pageerror", error => { if (!error.message.endsWith("due to access control checks.")) errors.push(error.message); });
-  const login = await page.request.post(`${origin}/api/auth/login`, { headers: { Origin: origin }, data: { username: "studio-admin", password: "browser-fixture-password" } });
-  expect(login.ok()).toBeTruthy();
-  await page.goto("/volumes-studio/");
-  await page.getByRole("link", { name: "Sign in", exact: true }).click();
-  const session = await (await page.request.get("/volumes-studio/api/v1/session")).json();
-  const headers = { Origin: origin, "X-CSRF-Token": session.csrf };
-  const created = await page.request.post("/volumes-studio/api/v1/libraries", { headers, data: { request_id: crypto.randomUUID(), name: `Composition ${crypto.randomUUID()}` } });
-  expect(created.ok(), await created.text()).toBeTruthy();
-  const library = await created.json();
+  const errors = collectPageErrors(page);
+  const studio = await openStudio(page);
+  const { headers, language } = studio;
+  const library = await studio.library(`Composition ${crypto.randomUUID()}`);
   // Creating a library grants its creator every Studio action; no self-grant is needed.
   const root = `/volumes-studio/api/v1/libraries/${library.id}`;
   const post = async (path: string, data: object) => {
@@ -206,36 +189,29 @@ for (const width of [390, 1440]) test(`browser composes selected paths and later
   await expect(page.getByLabel("History head", {exact:true})).toHaveValue(selection.candidate_commit);
   // Let the destination finish its initial reads before another full-document navigation.
   await page.waitForLoadState("networkidle");
-  await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
   await original.getByRole("link", {name:"Original source history",exact:true}).press("Enter");
   await expect(page.getByLabel("History head", {exact:true})).toHaveValue(firstCheckpoint.commit_id);
   expect(new URL(page.url()).searchParams.get("integration")).toBe(digest);
-  await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
-  const account = await (await page.request.get("/api/auth/session")).json();
-  const language = async (value: string) => {
-    const previous = await (await page.request.get("/api/me/preferences")).json();
-    expect((await page.request.patch("/api/me/preferences", { headers: { Origin: origin }, data: { expected_revision: previous.revision, language: value } })).ok()).toBe(true);
-    await page.evaluate(id => window.dispatchEvent(new StorageEvent("storage", {key:`account-appearance:${id}`})), account.id);
-    await expect(page.locator("html")).toHaveAttribute("lang", value === "zh" ? "zh-Hans" : "en");
-  };
+  await openReview(page);
   await language("zh");
   await expect(page.getByRole("link", {name:"原始源分支历史",exact:true}).first()).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
   await page.screenshot({path:test.info().outputPath(`partial-lineage-${width}.png`),fullPage:true});
   await language("en");
   await review.getByLabel("Review rationale", {exact:true}).fill("Accept selected changes; keep.txt remains deferred.");
-  await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
   await review.getByRole("button", {name:"Approve integration",exact:true}).click();
   await review.getByRole("button", {name:"Merge approved integration",exact:true}).click(); await page.getByRole("dialog", { name: "Merge into main" }).getByRole("button", { name: "Merge", exact: true }).click();
   await expect(review).toContainText("Acceptance is complete.");
   const partialMain = (await get("/main")).commit_id;
   expect((await page.request.get(`${root}/commits/${partialMain}/content?path=keep.txt`)).status()).toBe(404);
-  await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
   await review.getByRole("button", {name:"Prepare integration",exact:true}).click();
   await expect(review.getByRole("button", {name:"added: keep.txt",exact:true})).toBeVisible();
   expect(new URL(page.url()).searchParams.get("integration")).not.toBe(digest);
   await expect(review.getByRole("button", {name:"Merge approved integration",exact:true})).toBeDisabled();
-  await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
   await review.getByRole("button", {name:"Approve integration",exact:true}).click();
   await review.getByRole("button", {name:"Merge approved integration",exact:true}).click(); await page.getByRole("dialog", { name: "Merge into main" }).getByRole("button", { name: "Merge", exact: true }).click();
   await expect(review).toContainText("Acceptance is complete.");
@@ -252,15 +228,9 @@ for (const width of [390, 1440]) test(`browser composes selected paths and later
 });
 
 test("browser explicitly rebinds a stale prepared policy", async ({ page }) => {
-  const login = await page.request.post(`${origin}/api/auth/login`, { headers: { Origin: origin }, data: { username: "studio-admin", password: "browser-fixture-password" } });
-  expect(login.ok()).toBeTruthy();
-  await page.goto("/volumes-studio/");
-  await page.getByRole("link", { name: "Sign in", exact: true }).click();
-  const session = await (await page.request.get("/volumes-studio/api/v1/session")).json();
-  const headers = { Origin: origin, "X-CSRF-Token": session.csrf };
-  const created = await page.request.post("/volumes-studio/api/v1/libraries", { headers, data: { request_id: crypto.randomUUID(), name: `Rebind ${crypto.randomUUID()}` } });
-  expect(created.ok(), await created.text()).toBeTruthy();
-  const library = await created.json();
+  const studio = await openStudio(page);
+  const headers = studio.headers;
+  const library = await studio.library(`Rebind ${crypto.randomUUID()}`);
   // Creating a library grants its creator every Studio action; no self-grant is needed.
   const root = `/volumes-studio/api/v1/libraries/${library.id}`;
   const post = async (path: string, data: object) => {

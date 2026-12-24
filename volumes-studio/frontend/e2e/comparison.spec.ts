@@ -1,31 +1,16 @@
 import { test, expect } from "@playwright/test";
 import { createHash } from "node:crypto";
-const origin = "https://127.0.0.1:18443";
+import { collectPageErrors } from "./page-errors";
+import { openStudio } from "./fixture";
 const digest = (data: Buffer) => `sha256:${createHash("sha256").update(data).digest("hex")}`;
 
 for (const width of [390, 1440]) test(`draft comparison preserves generic content and clears unavailable evidence at ${width}px`, async ({ page }) => {
   await page.setViewportSize({ width, height: 1000 });
-  const errors: string[] = []; page.on("pageerror", error => { if (!error.message.endsWith("due to access control checks.")) errors.push(error.message); });
-  expect((await page.request.post("/api/auth/login", { headers: { Origin: origin }, data: { username: "studio-admin", password: "browser-fixture-password" } })).ok()).toBe(true);
-  const account = await (await page.request.get("/api/auth/session")).json();
-  const language = async (value: string, rendered = true) => {
-    const previous = await (await page.request.get("/api/me/preferences")).json();
-    expect((await page.request.patch("/api/me/preferences", { headers: { Origin: origin }, data: { expected_revision: previous.revision, language: value } })).ok()).toBe(true);
-    if (rendered) {
-      await page.evaluate(id => window.dispatchEvent(new StorageEvent("storage", { key: `account-appearance:${id}` })), account.id);
-      await expect(page.locator("html")).toHaveAttribute("lang", value === "zh" ? "zh-Hans" : "en");
-    }
-  };
+  const errors = collectPageErrors(page);
+  const studio = await openStudio(page);
+  const { headers, grant, language } = studio;
   await language("en", false);
-  await page.goto("/volumes-studio/"); await page.getByRole("link", { name: "Sign in", exact: true }).click();
-  const session = await (await page.request.get("/volumes-studio/api/v1/session")).json();
-  const headers = { Origin: origin, "X-CSRF-Token": session.csrf };
-  const created = await page.request.post("/volumes-studio/api/v1/libraries", { headers, data: { request_id: crypto.randomUUID(), name: `Generic comparison ${crypto.randomUUID()}` } });
-  expect(created.ok()).toBe(true); const library = await created.json();
-  const grant = async (effect: string, revision: number) => {
-    const response = await page.request.post("/api/admin/studio-grants", { headers: { Origin: origin }, data: { request_id: crypto.randomUUID(), kind: "account", subject_id: session.subject, library_id: library.id, action: "volume.read", effect, expected_revision: revision } });
-    expect(response.ok(), await response.text()).toBe(true);
-  };
+  const library = await studio.library(`Generic comparison ${crypto.randomUUID()}`);
   const root = `/volumes-studio/api/v1/libraries/${library.id}`;
   const get = async (suffix: string) => { const response = await page.request.get(root + suffix); expect(response.ok(), await response.text()).toBe(true); return response.json(); };
   const post = async (suffix: string, data: object) => { const response = await page.request.post(root + suffix, { headers, data: { request_id: crypto.randomUUID(), ...data } }); expect(response.ok(), await response.text()).toBe(true); return response.json(); };
@@ -95,11 +80,11 @@ for (const width of [390, 1440]) test(`draft comparison preserves generic conten
   await expect(comparison.locator(".snapshot-metadata")).toHaveCount(0); await expect(comparison.locator(".change-list button")).toHaveCount(0);
   await page.unroute(`**${root}/branches/${branch.id}/draft/diff?**`);
   await comparison.getByRole("button", { name: "Reload comparison", exact: true }).click(); await expect(comparison).toContainText("Binary file: text preview unavailable.");
-  await grant("deny", 1);
+  await grant("volume.read", "deny", 1, library);
   await comparison.getByRole("button", { name: "Reload comparison", exact: true }).click();
   await expect(comparison.getByRole("alert")).toContainText("Comparison is unavailable.");
   await expect(comparison.locator(".snapshot-metadata")).toHaveCount(0); await expect(comparison.locator(".change-list button")).toHaveCount(0);
-  await grant("allow", 2); await comparison.getByRole("button", { name: "Reload comparison", exact: true }).click();
+  await grant("volume.read", "allow", 2, library); await comparison.getByRole("button", { name: "Reload comparison", exact: true }).click();
   await expect(comparison).toContainText("Binary file: text preview unavailable.");
   expect(errors).toEqual([]);
 });

@@ -350,6 +350,52 @@ func TestBranchCatalogScope(t *testing.T) {
 	}
 }
 
+// Two branches of a page are at two commits, and the list gives each one its
+// own head.
+func TestBranchListGivesEachBranchItsOwnHead(t *testing.T) {
+	s, _ := testStore(t)
+	ctx := context.Background()
+	l := library(t, s)
+	s.config.Authority = &branchAuthority{true}
+	main, err := s.MainCommit(ctx, testActor, l.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commits := map[string]bool{}
+	var want []Branch
+	for _, name := range []string{"First", "Second"} {
+		b, err := s.CreateBranch(ctx, testActor, l.ID, CreateBranchInput{"branch-" + name, name, main.CommitID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		editDraft(t, s, b, draftEdit{"save-" + name, 1, "text", name + ".md", "", "content of " + name, false})
+		checkpoint, err := s.Checkpoint(ctx, testActor, l.ID, b.ID, CheckpointInput{"checkpoint-" + name, main.CommitID, 2, name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if commits[checkpoint.CommitID] {
+			t.Fatalf("the two branches were committed to one commit %s", checkpoint.CommitID)
+		}
+		commits[checkpoint.CommitID] = true
+		want = append(want, Branch{ID: b.ID, Head: checkpoint.CommitID})
+	}
+	page, err := s.Branches(ctx, testActor, l.ID, "")
+	if err != nil || len(page.Branches) != len(want) {
+		t.Fatalf("the page has %d branches; want %d: %v %v", len(page.Branches), len(want), page, err)
+	}
+	for _, b := range want {
+		var head string
+		for _, listed := range page.Branches {
+			if listed.ID == b.ID {
+				head = listed.Head
+			}
+		}
+		if head != b.Head {
+			t.Fatalf("branch %s is listed with the head %s; want %s: %+v", b.ID, head, b.Head, page.Branches)
+		}
+	}
+}
+
 func TestBranchEntrySnapshotIdentity(t *testing.T) {
 	s, _ := testStore(t)
 	ctx := context.Background()

@@ -145,6 +145,7 @@ test("a reading bookmark survives session return and an empty page cache", async
     page.locator('[data-message-id="answer-500"] h3').nth(5);
   await expect(heading()).toBeAttached();
   await heading().evaluate((node) => node.scrollIntoView({ block: "start" }));
+  // A time in which a reflow could move the heading; none should.
   await page.waitForTimeout(100);
   const offset = () =>
     heading().evaluate(
@@ -209,9 +210,11 @@ test("large history preserves model copy, bounded pages and reader intent", asyn
       ".chat-message .markdown-body { font-size: 19px !important; line-height: 1.9; }",
   });
   await expect(target.locator(".markdown-body")).toHaveCSS("font-size", "19px");
+  // A style change alone must not move the reader; nothing is requested.
   await page.waitForTimeout(250);
   expect(Math.abs(await top())).toBeLessThan(24);
   await fixture.stream();
+  // A time in which the update must not move the reader's position.
   await page.waitForTimeout(250);
   expect(Math.abs(await top())).toBeLessThan(24);
   await scroll.dispatchEvent("wheel", { deltaY: -1 });
@@ -255,6 +258,7 @@ test("large history preserves model copy, bounded pages and reader intent", asyn
   });
   const reading = await scroll.evaluate((node) => node.scrollTop);
   await fixture.stream();
+  // A time in which the update must not move the reader's position.
   await page.waitForTimeout(250);
   expect(
     Math.abs((await scroll.evaluate((node) => node.scrollTop)) - reading),
@@ -281,6 +285,7 @@ test("inspecting process history leaves automatic following until latest is requ
     .locator(".conversation-scroll")
     .evaluate((node) => node.scrollTop);
   await fixture.stream();
+  // A time in which the update must not move the reader's position.
   await page.waitForTimeout(250);
   expect(
     Math.abs(
@@ -331,6 +336,7 @@ test("history CPU and composer feedback profile", async ({ page, context }) => {
   const input = page.locator(".agent-panel textarea");
   await input.fill("Warmup");
   await input.press("a");
+  // Let the warm-up key press settle before the profile starts.
   await page.waitForTimeout(200);
   const cdp = await context.newCDPSession(page);
   if (process.env.HISTORY_CPU_RATE)
@@ -346,6 +352,7 @@ test("history CPU and composer feedback profile", async ({ page, context }) => {
   });
   for (let i = 0; i < 30; i++) {
     await input.press("a");
+    // Spacing of the thirty sampled key presses.
     await page.waitForTimeout(50);
   }
   const profile = await cdp.send("Profiler.stop");

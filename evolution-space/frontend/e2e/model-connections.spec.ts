@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { collectPageErrors } from "./page-errors";
 import { origin, settleOverview, provision, login } from "./fixture";
 
 for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", width: 390 }]) {
@@ -7,7 +8,7 @@ for (const variant of [{ locale: "en-US", width: 1440 }, { locale: "zh-CN", widt
     const tr = (en: string, zh: string) => variant.locale === "zh-CN" ? zh : en;
     const context = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: variant.locale, viewport: { width: variant.width, height: 900 } });
     const page = await context.newPage();
-    const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+    const errors = collectPageErrors(page);
     try {
       expect((await page.request.post("/api/auth/login", { headers: { Origin: origin }, data: { username: "evolution-space-admin", password: "browser-fixture-password" } })).ok()).toBeTruthy();
       await settleOverview(page); await page.goto(`/evolution-space/groups/${beta.id}/settings/models/`);

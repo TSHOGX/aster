@@ -1,23 +1,17 @@
 import { test, expect, Page } from "@playwright/test";
 import { createHash } from "node:crypto";
-const origin = "https://127.0.0.1:18443";
+import { collectPageErrors } from "./page-errors";
+import { openCommitPanel, openReview } from "./library-views";
+import { openStudio, origin, type Studio } from "./fixture";
 test.beforeEach(async ({ page }) => {
   page.on("dialog", (dialog) => {
     if (dialog.type() === "beforeunload") void dialog.accept();
     else throw new Error(`Unexpected browser dialog: ${dialog.type()}`);
   });
 });
-async function signIn(page: Page) {
-  const response = await page.request.post(`${origin}/api/auth/login`, {
-    headers: { Origin: origin },
-    data: { username: "studio-admin", password: "browser-fixture-password" },
-  });
-  expect(response.ok()).toBeTruthy();
-  await page.goto("/volumes-studio/");
-  await page.getByRole("link", { name: "Sign in", exact: true }).click();
-  await expect(
-    page.getByRole("button", { name: "New library", exact: true }),
-  ).toBeVisible();
+// Signs the page in with the account of the test and returns what the fixture offers.
+function signIn(page: Page): Promise<Studio> {
+  return openStudio(page);
 }
 async function createLibrary(page: Page, name: string) {
   await page.getByRole("button", { name: "New library", exact: true }).click();
@@ -49,13 +43,13 @@ async function savedContent(page: Page, path: string) {
 }
 async function acceptBranch(page: Page, checkpoint = true) {
  if (checkpoint) {
-  { const opener = page.getByRole("button", { name: "Commit changes", exact: true }); await expect(opener).toBeVisible(); if (await opener.getAttribute("aria-expanded") === "false") await opener.click(); } await page.getByLabel("Commit message", { exact: true }).fill("Reviewed candidate");
+  await openCommitPanel(page); await page.getByLabel("Commit message", { exact: true }).fill("Reviewed candidate");
   await page.getByRole("button", { name: "Commit saved draft", exact: true }).click();
   await expect(page.getByRole("status").filter({ hasText: "Committed saved revision" })).toBeVisible();
  }
-  await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
   await page.getByRole("button", { name: "Prepare integration", exact: true }).click();
-  await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
   await page.getByRole("button", { name: "Approve integration", exact: true }).click();
   await page.getByRole("button", { name: "Merge approved integration", exact: true }).click(); await page.getByRole("dialog", { name: "Merge into main" }).getByRole("button", { name: "Merge", exact: true }).click();
   await expect(page.getByText("Acceptance is complete. Publishing creates a version; it does not deploy to Projects.")).toBeVisible();
@@ -93,8 +87,7 @@ function libraryID(page: Page) {
 test("central login, multi-tab edit, publish, immutable version and logout", async ({
   page,
 }) => {
-  const errors: string[] = [];
-  page.on("pageerror", e => { if (!e.message.endsWith("due to access control checks.")) errors.push(e.message); });
+  const errors = collectPageErrors(page);
   await signIn(page);
   await createLibrary(page, "Research handbook " + Date.now());
   await createFile(page, "readme.md");
@@ -124,11 +117,11 @@ test("central login, multi-tab edit, publish, immutable version and logout", asy
   });
   await page.getByRole("button", { name: "Save file", exact: true }).click();
   await saveArrived;
-  { const opener = page.getByRole("button", { name: "Commit changes", exact: true }); await expect(opener).toBeVisible(); if (await opener.getAttribute("aria-expanded") === "false") await opener.click(); }
+  await openCommitPanel(page);
   await expect(page.getByText("Unsaved editor changes are excluded from this commit.")).toBeVisible();
   let checkpoints = 0;
   page.on("request", request => { if (request.method() === "POST" && request.url().endsWith("/commits")) checkpoints++; });
-  { const opener = page.getByRole("button", { name: "Commit changes", exact: true }); await expect(opener).toBeVisible(); if (await opener.getAttribute("aria-expanded") === "false") await opener.click(); } await page.getByLabel("Commit message", {exact:true}).fill("Save then checkpoint");
+  await openCommitPanel(page); await page.getByLabel("Commit message", {exact:true}).fill("Save then checkpoint");
   await page.getByRole("button", {name:"Commit saved draft",exact:true}).click();
   await expect(page.getByRole("button", {name:"Commit saved draft",exact:true})).toBeDisabled();
   expect(checkpoints).toBe(0);
@@ -281,7 +274,7 @@ test("resume durable upload and fit narrow workbench", async ({ page }) => {
     ).ok(),
   ).toBeTruthy();
   await page.reload();
-  { const opener = page.getByRole("button", { name: "Commit changes", exact: true }); await expect(opener).toBeVisible(); if (await opener.getAttribute("aria-expanded") === "false") await opener.click(); } await page.getByLabel("Commit message", { exact: true }).fill("Upload pending");
+  await openCommitPanel(page); await page.getByLabel("Commit message", { exact: true }).fill("Upload pending");
   await page.getByRole("button", { name: "Commit saved draft", exact: true }).click();
   await expect(page.getByRole("region", { name: "Commit saved draft", exact: true }).getByRole("alert")).toBeVisible();
   await page.getByLabel("Select files", { exact: true }).setInputFiles({
@@ -458,6 +451,66 @@ test("file menus, changes, dark theme and responsive workspace", async ({
   ).toBe(true);
 });
 
+test("the file tree keeps its rows across a save and reads a closed folder again when it is opened", async ({
+  page,
+}) => {
+  const errors = collectPageErrors(page);
+  const studio = await signIn(page);
+  await createLibrary(page, "Tree across saves " + Date.now());
+  const root = branchRoot(page);
+  // Changes the draft as a request of the test, as another tab would: each
+  // call reads the revision and the head of the branch before it writes.
+  const change = async (action: "draft/text" | "draft/structure", data: Record<string, unknown>) => {
+    const branch = await (await page.request.get(root)).json();
+    const changed = await page.request.post(`${root}/${action}`, {
+      headers: studio.headers,
+      data: { request_id: crypto.randomUUID(), expected_revision: branch.draft_revision, expected_head: branch.head, ...data },
+    });
+    expect(changed.status(), await changed.text()).toBe(200);
+  };
+  await change("draft/structure", { action: "mkdir", path: "docs" });
+  await change("draft/text", { path: "root.md", text: "root\n" });
+  await change("draft/text", { path: "docs/first.md", text: "first\n" });
+  await page.reload();
+  const second = page.getByRole("button", { name: "Open docs/second.md", exact: true });
+  const first = page.getByRole("button", { name: "Open docs/first.md", exact: true });
+  const docs = page.getByRole("button", { name: "Open docs", exact: true });
+  await expect(docs).toBeVisible();
+  await docs.click();
+  await expect(first).toBeVisible();
+  await docs.click();
+  await expect(first).toBeHidden();
+  await page.getByRole("button", { name: "Open root.md", exact: true }).click();
+  await editorText(page, "root.md", "root, saved from the page\n");
+  // The tree reads its folders again at the revision a save brings. The read
+  // of that revision is held, to see what the tree shows until it answers.
+  const before = await (await page.request.get(root)).json();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let arrived = false;
+  await page.route("**/draft/tree?*", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get("revision") !== String(before.draft_revision + 1)) return route.continue();
+    arrived = true;
+    await held;
+    return route.continue();
+  });
+  await page.getByRole("button", { name: "Save file", exact: true }).click();
+  await expect.poll(() => arrived).toBe(true);
+  // The rows stay while the folders are read again: the tree is not empty.
+  await expect(page.getByRole("button", { name: "Open root.md", exact: true })).toBeVisible();
+  release();
+  await page.unroute("**/draft/tree*");
+  await expect(page.getByRole("button", { name: "Save file", exact: true })).toBeDisabled();
+  await change("draft/text", { path: "docs/second.md", text: "second\n" });
+  // The page reads the branch every five seconds and shows the revision it
+  // read. The wait is longer than that interval, so the read is not missed.
+  await expect(page.getByText(`Draft · revision ${before.draft_revision + 2}`, { exact: true })).toBeVisible({ timeout: 15000 });
+  await docs.click();
+  // The folder was closed when its listing changed, so it is read when it is opened.
+  await expect(second).toBeVisible();
+  expect(errors).toEqual([]);
+});
 test("unavailable recovery storage leaves editing and saved-file closing usable", async ({
   page,
 }) => {
@@ -642,8 +695,7 @@ test("image zoom uses native pixels and Markdown rejects remote images", async (
 test("expanding an unrelated folder preserves the tree scroll and editor", async ({
   page,
 }) => {
-  const errors: string[] = [];
-  page.on("pageerror", error => { if (!error.message.endsWith("due to access control checks.")) errors.push(error.message); });
+  const errors = collectPageErrors(page);
   await signIn(page);
   await createLibrary(page, "Stable folders " + Date.now());
   await createFile(page, "selected.md");
@@ -757,18 +809,13 @@ test("filled actions retain contrast in toolbars and dialogs across appearances"
 });
 
 test("language changes keep Studio unsaved content, selection, and confirmation choices", async ({ page }, info) => {
-  const errors: string[] = [];
-  page.on("pageerror", error => { if (!error.message.endsWith("due to access control checks.")) errors.push(error.message); });
-  await signIn(page);
+  const errors = collectPageErrors(page);
+  const { language } = await signIn(page);
   await createLibrary(page, `Bilingual library ${Date.now()}`);
   await createFile(page, "English Name.md");
   const editor = await editorText(page, "English Name.md", "# Unsaved bilingual content");
   await editor.press("ControlOrMeta+End");
-  const current = await page.request.get("/api/me/preferences").then(response => response.json());
-  const changed = await page.request.patch("/api/me/preferences", { headers: { Origin: origin }, data: { expected_revision: current.revision, language: "zh" } });
-  expect(changed.ok()).toBeTruthy();
-  const account = await page.request.get("/api/auth/session").then(response => response.json());
-  await page.evaluate(id => window.dispatchEvent(new StorageEvent("storage", { key: `account-appearance:${id}` })), account.id);
+  await language("zh");
   await expect(page.getByRole("textbox", { name: "English Name.md 的内容", exact: true })).toContainText("# Unsaved bilingual content");
   await expect(page.locator("html")).toHaveAttribute("lang", "zh-Hans");
   await page.screenshot({ path: info.outputPath("studio-zh-dirty.png") });
@@ -779,17 +826,14 @@ test("language changes keep Studio unsaved content, selection, and confirmation 
   await expect(page.getByRole("textbox", { name: "English Name.md 的内容", exact: true })).toContainText("# Unsaved bilingual content");
   await page.getByRole("button", { name: "保存文件", exact: true }).click();
   await expect(page.getByText("已保存", { exact: true })).toBeVisible();
-  { const opener = page.getByRole("button", { name: "提交更改", exact: true }); await expect(opener).toBeVisible(); if (await opener.getAttribute("aria-expanded") === "false") await opener.click(); }
+  await openCommitPanel(page, "提交更改");
   await page.getByLabel("提交说明", {exact:true}).fill("Active");
   await expect(page.getByLabel("提交说明", {exact:true})).toHaveValue("Active");
   await page.getByRole("button", {name:"提交已保存的草稿",exact:true}).click();
   await expect(page.getByRole("status").filter({hasText:"已提交保存的修订"})).toBeVisible();
   await page.reload();
   await expect(page.getByRole("link", { name: "库", exact: true })).toBeVisible();
-  const saved = await page.request.get("/api/me/preferences").then(response => response.json());
-  const reset = await page.request.patch("/api/me/preferences", { headers: { Origin: origin }, data: { expected_revision: saved.revision, language: "en" } });
-  expect(reset.ok()).toBeTruthy();
-  await page.evaluate(id => window.dispatchEvent(new StorageEvent("storage", { key: `account-appearance:${id}` })), account.id);
+  await language("en");
   await expect(page.getByRole("link", { name: "Libraries", exact: true })).toBeVisible();
   expect(errors).toEqual([]);
 });
@@ -833,15 +877,7 @@ test("rename waits for an in-flight save without an unsaved confirmation",async(
 
 for (const width of [390, 1440]) test(`bilingual shared-assets controls and validation preserve publication edits at ${width}px`, async ({ page }, info) => {
   await page.setViewportSize({ width, height: 900 });
-  await signIn(page);
-  const account = await page.request.get("/api/auth/session").then(response => response.json());
-  const language = async (value: "en" | "zh") => {
-    const saved = await page.request.get("/api/me/preferences").then(response => response.json());
-    const reply = await page.request.patch("/api/me/preferences", { headers: { Origin: origin }, data: { expected_revision: saved.revision, language: value } });
-    expect(reply.ok()).toBeTruthy();
-    await page.evaluate(id => window.dispatchEvent(new StorageEvent("storage", { key: `account-appearance:${id}` })), account.id);
-    await expect(page.locator("html")).toHaveAttribute("lang", value === "zh" ? "zh-Hans" : "en");
-  };
+  const { language } = await signIn(page);
   try {
     await page.getByRole("button", { name: "New library", exact: true }).click();
     const name = `English context ${Date.now()}`;

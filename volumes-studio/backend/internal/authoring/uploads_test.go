@@ -1,6 +1,7 @@
 package authoring
 
 import (
+	"aster/contracts/evolution"
 	"context"
 	"errors"
 	"io"
@@ -205,5 +206,121 @@ func TestUploadConcurrencyAndReservations(t *testing.T) {
 	}
 	if used, err := s.usage(ctx); err != nil || used != 4*MaxChunkBytes+12 {
 		t.Fatal("reservations", used, err)
+	}
+}
+
+// authorityWhileAsked answers every request as allowed, and runs a function
+// once while the first request is being answered. The function stands for
+// another request that changes the store while this one waits on the
+// identity service.
+type authorityWhileAsked struct {
+	asked int
+	while func()
+}
+
+func (a *authorityWhileAsked) Authorize(context.Context, evolution.AccessRequest) (evolution.AccessDecision, error) {
+	a.asked++
+	if a.asked == 1 && a.while != nil {
+		a.while()
+	}
+	return evolution.AccessDecision{Allowed: true, PolicyRevision: 1}, nil
+}
+
+// An upload write asks whether the actor may author in the upload's library
+// before it takes the store lock, so the lock is not held for the round trip.
+// Which library an upload belongs to is fixed when it is created, so that
+// answer still holds under the lock. The upload itself can change meanwhile,
+// so its state is read again under the lock. Each write is driven with the
+// upload changed while the authority is being asked, and each is refused and
+// changes nothing.
+func TestUploadWritesAreRefusedWhenTheUploadChangesWhileTheAuthorityIsAsked(t *testing.T) {
+	ctx := context.Background()
+	data := []byte("abcdef")
+
+	// cancelWhileAsked cancels the upload from the same store while the first
+	// request waits on the identity service. The authority is asked with the
+	// lock released, so this call takes the lock and goes through. It asks
+	// the authority as well, and is the second request the fixture answers.
+	cancelWhileAsked := func(s *Store, id string) func() {
+		return func() {
+			if err := s.CancelUpload(ctx, testActor, id, "cancel-from-elsewhere"); err != nil {
+				t.Errorf("cancel while the authority is asked: %v", err)
+			}
+		}
+	}
+
+	t.Run("Chunk", func(t *testing.T) {
+		s, _ := testStore(t)
+		l := library(t, s)
+		u := upload(t, s, l.ID, "chunked", 1, data)
+		s.config.Authority = &authorityWhileAsked{while: cancelWhileAsked(s, u.ID)}
+		if _, err := s.Chunk(ctx, testActor, u.ID, 0, data, digestBytes(data)); !errors.Is(err, ErrConflict) {
+			t.Fatalf("a chunk was written to an upload cancelled meanwhile: %v", err)
+		}
+		if current, err := s.Upload(ctx, u.ID); err != nil || current.State != "canceled" || current.Offset != "0" {
+			t.Fatalf("the cancelled upload was changed: %+v %v", current, err)
+		}
+	})
+
+	t.Run("CompleteUpload", func(t *testing.T) {
+		s, _ := testStore(t)
+		l := library(t, s)
+		u := upload(t, s, l.ID, "completed", 1, data)
+		u = chunk(t, s, u.ID, 0, data)
+		s.config.Authority = &authorityWhileAsked{while: cancelWhileAsked(s, u.ID)}
+		if _, err := s.CompleteUpload(ctx, testActor, u.ID, CompleteInput{RequestID: "complete", ExpectedRevision: 1}); !errors.Is(err, ErrConflict) {
+			t.Fatalf("an upload cancelled meanwhile was completed: %v", err)
+		}
+		if current, err := s.Upload(ctx, u.ID); err != nil || current.State != "canceled" {
+			t.Fatalf("the cancelled upload was completed: %+v %v", current, err)
+		}
+	})
+
+	// An upload cancelled while its own cancellation waits on the authority
+	// is already cancelled: the cancellation goes through and changes nothing
+	// more.
+	t.Run("CancelUpload", func(t *testing.T) {
+		s, _ := testStore(t)
+		l := library(t, s)
+		u := upload(t, s, l.ID, "cancelled", 1, data)
+		s.config.Authority = &authorityWhileAsked{while: cancelWhileAsked(s, u.ID)}
+		if err := s.CancelUpload(ctx, testActor, u.ID, "cancel"); err != nil {
+			t.Fatalf("cancelling an upload cancelled meanwhile: %v", err)
+		}
+		if current, err := s.Upload(ctx, u.ID); err != nil || current.State != "canceled" {
+			t.Fatalf("the upload is not cancelled: %+v %v", current, err)
+		}
+	})
+}
+
+// An actor that may not author in the upload's library is refused by each
+// write, and the upload is left as it was.
+func TestUploadWritesRefuseAnActorThatMayNotAuthor(t *testing.T) {
+	ctx := context.Background()
+	data := []byte("abcdef")
+	for name, write := range map[string]func(s *Store, id string) error{
+		"Chunk": func(s *Store, id string) error {
+			_, err := s.Chunk(ctx, testActor, id, 0, data, digestBytes(data))
+			return err
+		},
+		"CancelUpload": func(s *Store, id string) error { return s.CancelUpload(ctx, testActor, id, "cancel") },
+		"CompleteUpload": func(s *Store, id string) error {
+			_, err := s.CompleteUpload(ctx, testActor, id, CompleteInput{RequestID: "complete", ExpectedRevision: 1})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := testStore(t)
+			l := library(t, s)
+			u := upload(t, s, l.ID, "binary", 1, data)
+			u = chunk(t, s, u.ID, 0, data)
+			s.config.Authority = &branchAuthority{false}
+			if err := write(s, u.ID); !errors.Is(err, ErrAuthority) {
+				t.Fatalf("%s by an actor that may not author: %v", name, err)
+			}
+			if current, err := s.Upload(ctx, u.ID); err != nil || current.State != "open" {
+				t.Fatalf("a refused %s changed the upload: %+v %v", name, current, err)
+			}
+		})
 	}
 }

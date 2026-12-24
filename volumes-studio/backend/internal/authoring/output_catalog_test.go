@@ -36,6 +36,18 @@ func TestEvolutionOutputCatalogFiltersBeforeCountsAndExposesReadOnlyMetadata(t *
 	if detail.Reservations[0].BindingID != "" || detail.Library.OwnerGroup != "group" {
 		t.Fatal("foreign binding identity leaked", detail)
 	}
+	// A library the actor may read and not configure is still listed, and its
+	// detail still returns, with the flag off.
+	s.config.Authority = configureRevokedAuthority{}
+	query.LibraryID = ""
+	page, err = s.EvolutionOutputCatalog(ctx, testActor, query)
+	if err != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].CanConfigure {
+		t.Fatal("a library that may not be configured is listed as configurable", page, err)
+	}
+	query.LibraryID = l.ID
+	if detail, err = s.EvolutionOutputLibrary(ctx, testActor, query); err != nil || detail.Library.CanConfigure {
+		t.Fatal("a library that may not be configured is detailed as configurable", detail, err)
+	}
 	s.config.Authority = &branchAuthority{false}
 	query.LibraryID = ""
 	page, err = s.EvolutionOutputCatalog(ctx, testActor, query)

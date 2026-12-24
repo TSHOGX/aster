@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"aster/contracts/volumemanifest"
+	"volume-studio/backend/internal/history"
 )
 
 // Workbench queries use the current cursor and ordering contracts.
@@ -85,7 +86,12 @@ func pageOf[T any](items []T, q Query, scope string, defaultLimit int) (Page[T],
 	}
 	return p, nil
 }
-func (s *Store) summaries(ctx context.Context, library string, actor *Actor) ([]LibrarySummary, error) {
+
+// summaries lists the libraries, with the number of changes saved on their
+// branches and their latest published version. `visible` names the libraries
+// that are returned; nil means all of them. The content derived for a library
+// is read only for the libraries that are returned.
+func (s *Store) summaries(ctx context.Context, library string, visible map[string]bool) ([]LibrarySummary, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+libraryColumns+`,max(created_at,coalesce((SELECT max(a.created_at) FROM audit a WHERE a.library_id=libraries.id),0)) FROM libraries WHERE (?='' OR id=?)`, library, library)
 	if err != nil {
 		return nil, err
@@ -106,21 +112,15 @@ func (s *Store) summaries(ctx context.Context, library string, actor *Actor) ([]
 		return nil, err
 	}
 	// Filter before computing content-derived summaries or pagination totals.
-	visible := map[string]bool{}
-	allowed := out[:0]
-	for _, library := range out {
-		if actor != nil {
-			if err := s.authorizeLibrary(ctx, *actor, library.ID, "volume.read"); err != nil {
-				if errors.Is(err, ErrAuthority) {
-					continue
-				}
-				return nil, err
+	if visible != nil {
+		allowed := out[:0]
+		for _, library := range out {
+			if visible[library.ID] {
+				allowed = append(allowed, library)
 			}
 		}
-		visible[library.ID] = true
-		allowed = append(allowed, library)
+		out = allowed
 	}
-	out = allowed
 	// Draft changes belong to working branches and compare against each branch's
 	// committed head, never the last published version of the library.
 	counts := map[string]int{}
@@ -143,25 +143,41 @@ func (s *Store) summaries(ctx context.Context, library string, actor *Actor) ([]
 	if err != nil {
 		return nil, err
 	}
+	// The repository of a library is opened once and the heads of its branches
+	// are read together. A commit is read once: branches made from one commit
+	// and not committed since share its head, and the workbench lists every
+	// branch of every library.
+	repos := map[string]*history.Repository{}
+	heads := map[string]map[string]string{}
+	snapshots := map[string]history.Snapshot{}
 	for _, b := range branches {
-		if !visible[b.library] {
+		if visible != nil && !visible[b.library] {
 			continue
 		}
 		draft, err := entries(ctx, s.db, "branch_entries", "branch_id", b.id)
 		if err != nil {
 			return nil, err
 		}
-		repo, err := s.historyRepository(ctx, b.library)
+		repo, ok := repos[b.library]
+		if !ok {
+			if repo, err = s.historyRepository(ctx, b.library); err != nil {
+				return nil, err
+			}
+			if heads[b.library], err = repo.Heads(ctx, "refs/heads"); err != nil {
+				return nil, err
+			}
+			repos[b.library] = repo
+		}
+		head, err := history.HeadOf(heads[b.library], "refs/heads/"+b.id)
 		if err != nil {
 			return nil, err
 		}
-		head, err := repo.Head(ctx, "refs/heads/"+b.id)
-		if err != nil {
-			return nil, err
-		}
-		snapshot, err := repo.Snapshot(ctx, head)
-		if err != nil {
-			return nil, err
+		snapshot, ok := snapshots[head]
+		if !ok {
+			if snapshot, err = repo.Snapshot(ctx, head); err != nil {
+				return nil, err
+			}
+			snapshots[head] = snapshot
 		}
 		counts[b.library] += len(compareEntries(snapshot.Entries, draft))
 	}
@@ -192,13 +208,58 @@ func versionTime(v VersionSummary) int64 {
 	}
 	return v.CreatedAt
 }
+
+// visibleLibraries returns the ids of the libraries the actor may read. It is
+// called with the store lock released. The ids are read and the query is
+// closed before the authority is asked, so that a slow authority holds
+// neither the lock nor the database connection.
+func (s *Store) visibleLibraries(ctx context.Context, a Actor) (map[string]bool, error) {
+	var ids []string
+	rows, err := s.db.QueryContext(ctx, "SELECT id FROM libraries")
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	visible := map[string]bool{}
+	for _, id := range ids {
+		if err = s.authorizeLibrary(ctx, a, id, "volume.read"); err != nil {
+			if errors.Is(err, ErrAuthority) {
+				continue
+			}
+			return nil, err
+		}
+		visible[id] = true
+	}
+	return visible, nil
+}
+
+// WorkbenchCatalog lists the libraries the actor may read. Each one is
+// authorized with the store lock released, so a slow authority holds up this
+// request and no other. A library created after that is not listed until the
+// catalog is read again.
 func (s *Store) WorkbenchCatalog(ctx context.Context, a Actor, q Query) (Page[LibrarySummary], error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if q.Profile != "" && !manifest.SupportedProfile(q.Profile) || q.Status != "" && q.Status != "active" && q.Status != "archived" && q.Status != "all" || q.Changes != "" && q.Changes != "yes" && q.Changes != "no" || q.Sort != "" && q.Sort != "name" && q.Sort != "status" && q.Sort != "updated" || q.Direction != "" && q.Direction != "asc" && q.Direction != "desc" {
 		return Page[LibrarySummary]{}, ErrInvalid
 	}
-	all, err := s.summaries(ctx, "", &a)
+	visible, err := s.visibleLibraries(ctx, a)
+	if err != nil {
+		return Page[LibrarySummary]{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	all, err := s.summaries(ctx, "", visible)
 	if err != nil {
 		return Page[LibrarySummary]{}, err
 	}

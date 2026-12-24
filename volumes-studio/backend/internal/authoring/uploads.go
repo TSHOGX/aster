@@ -172,9 +172,36 @@ func (s *Store) StartUpload(ctx context.Context, a Actor, library string, input 
 	}
 	return u, err
 }
+
+// uploadForAuthor reads an upload and checks that the actor may author in its
+// library. It is called with the lock released. Which library an upload
+// belongs to and who owns it are fixed when the upload is created, so the
+// answer holds when the lock is taken afterwards; whether the actor may
+// author could be withdrawn in between, as it could between any check and the
+// write it guards. The upload's state is read again under the lock, since
+// that does change.
+func (s *Store) uploadForAuthor(ctx context.Context, a Actor, id string) (Upload, error) {
+	u, err := s.Upload(ctx, id)
+	if err != nil {
+		return u, err
+	}
+	if u.Owner != a {
+		return u, ErrNotFound
+	}
+	if err = s.authorizeLibrary(ctx, a, u.LibraryID, "volume.author"); err != nil {
+		return u, err
+	}
+	return u, nil
+}
+
 func (s *Store) Chunk(ctx context.Context, a Actor, id string, offset int64, data []byte, digest string) (Upload, error) {
 	if !a.valid() || offset < 0 || len(data) == 0 || len(data) > MaxChunkBytes || digestBytes(data) != digest {
 		return Upload{}, ErrInvalid
+	}
+	// The authority is checked before the lock is taken, so the lock is not
+	// held for a round trip to the identity service.
+	if _, err := s.uploadForAuthor(ctx, a, id); err != nil {
+		return Upload{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -184,9 +211,6 @@ func (s *Store) Chunk(ctx context.Context, a Actor, id string, offset int64, dat
 	u, err := s.Upload(ctx, id)
 	if err != nil {
 		return u, err
-	}
-	if err = s.authorizeLibrary(ctx, a, u.LibraryID, "volume.author"); err != nil {
-		return Upload{}, err
 	}
 	if u.Owner != a {
 		return u, ErrNotFound
@@ -247,6 +271,11 @@ func (s *Store) Chunk(ctx context.Context, a Actor, id string, offset int64, dat
 	return u, err
 }
 func (s *Store) CompleteUpload(ctx context.Context, a Actor, id string, input CompleteInput) (MutationResult, error) {
+	// The authority is checked before the lock is taken, so the lock is not
+	// held for a round trip to the identity service.
+	if _, err := s.uploadForAuthor(ctx, a, id); err != nil {
+		return MutationResult{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.poisoned {
@@ -261,9 +290,6 @@ func (s *Store) CompleteUpload(ctx context.Context, a Actor, id string, input Co
 	if u.Owner != a {
 		return result, ErrNotFound
 	}
-	if err = s.authorizeLibrary(ctx, a, u.LibraryID, "volume.author"); err != nil {
-		return result, err
-	}
 	if replay, err := readReceipt(ctx, s.db.DB, a, input.RequestID, body, &result); err != nil || replay {
 		return result, err
 	}
@@ -276,9 +302,6 @@ func (s *Store) CompleteUpload(ctx context.Context, a Actor, id string, input Co
 	}
 	b, err := s.branch(ctx, u.LibraryID, u.BranchID)
 	if err != nil {
-		return result, err
-	}
-	if err = s.authorizeLibrary(ctx, a, u.LibraryID, "volume.author"); err != nil {
 		return result, err
 	}
 	if l.Archived || b.DraftRevision != input.ExpectedRevision {
@@ -385,6 +408,11 @@ func (s *Store) cleanupUpload(ctx context.Context, id string) error {
 	return err
 }
 func (s *Store) CancelUpload(ctx context.Context, a Actor, id, request string) error {
+	// The authority is checked before the lock is taken, so the lock is not
+	// held for a round trip to the identity service.
+	if _, err := s.uploadForAuthor(ctx, a, id); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.poisoned {
@@ -398,9 +426,6 @@ func (s *Store) CancelUpload(ctx context.Context, a Actor, id, request string) e
 	}
 	if u.Owner != a {
 		return ErrNotFound
-	}
-	if err = s.authorizeLibrary(ctx, a, u.LibraryID, "volume.author"); err != nil {
-		return err
 	}
 	if replay, err := readReceipt(ctx, s.db.DB, a, request, body, &result); err != nil || replay {
 		return err

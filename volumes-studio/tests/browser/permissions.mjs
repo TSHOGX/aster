@@ -41,6 +41,10 @@ try {
       await expect(page.getByLabel('Studio Volume ID', { exact: true })).toBeDisabled();
       await page.getByRole('button', { name: 'Check original request', exact: true }).click();
       expect(writes).toHaveLength(2); expect(writes[0]).toBe(writes[1]);
+      // The first capability already reads "Allowed" here, because the
+      // interrupted write reached the server. Wait for the confirmation of
+      // the original request itself: its notice leaves when it is complete.
+      await expect(page.getByRole('button', { name: 'Check original request', exact: true })).toHaveCount(0);
     }
     await expect(row.getByRole('button', { name: 'Allow', exact: true })).toBeDisabled();
     await expect(row).toContainText('Allowed');

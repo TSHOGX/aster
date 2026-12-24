@@ -61,6 +61,37 @@ func (s *Store) RenewRun(ctx context.Context, lease RunLease, duration time.Dura
 	return lease, nil
 }
 
+// YieldRun gives up a run's lease early, so that the worker is free for other
+// runs and this run is offered again after a short interval instead of after
+// the whole lease. It is for a run that is waiting on work it has already
+// dispatched, such as a model call whose answer has not arrived: the worker
+// can do nothing for it until the answer exists.
+//
+// The lease is shortened and not dropped. A run becomes claimable again when
+// its lease runs out, so the new expiry is both the worker's release and the
+// earliest moment another worker may take the run. The run's state, its
+// worker and its fence are unchanged, and the lease must still be live: a
+// lease that has already run out belongs to whichever worker takes the run
+// next and cannot be yielded.
+func (s *Store) YieldRun(ctx context.Context, lease RunLease, within time.Duration) error {
+	if within < time.Second || within > 5*time.Minute || lease.Fence < 1 {
+		return fmt.Errorf("invalid lease yield")
+	}
+	expires := time.Now().UTC().Add(within)
+	result, err := s.db.ExecContext(ctx, `UPDATE runs SET lease_until=? WHERE id=? AND worker_id=? AND fence=? AND state IN ('running','pause_requested','cancelling') AND lease_until>?`, expires.UnixNano(), lease.RunID, lease.WorkerID, lease.Fence, time.Now().UTC().UnixNano())
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrConflict
+	}
+	return nil
+}
+
 // SettleRun only settles a live lease. Replays of its identical terminal state
 // succeed; a different worker/fence or terminal result never changes that result.
 func (s *Store) SettleRun(ctx context.Context, lease RunLease, state string) error {

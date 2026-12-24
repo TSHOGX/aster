@@ -1,30 +1,16 @@
 import { test, expect } from "@playwright/test";
-const origin = "https://127.0.0.1:18443";
+import { collectPageErrors } from "./page-errors";
+import { openReview } from "./library-views";
+import { openStudio } from "./fixture";
 
 for (const width of [390, 1440]) test(`conflict edits and exact operations recover across authority and concurrent edits at ${width}px`, async ({ page }) => {
   await page.setViewportSize({ width, height: 1000 });
   page.on("dialog", dialog => dialog.accept());
-  const errors: string[] = []; page.on("pageerror", error => { if (!error.message.endsWith("due to access control checks.")) errors.push(error.message); });
-  expect((await page.request.post("/api/auth/login", { headers: { Origin: origin }, data: { username: "studio-admin", password: "browser-fixture-password" } })).ok()).toBe(true);
-  const account = await (await page.request.get("/api/auth/session")).json();
-  const language = async (value: string, rendered = true) => {
-    const previous = await (await page.request.get("/api/me/preferences")).json();
-    expect((await page.request.patch("/api/me/preferences", { headers: { Origin: origin }, data: { expected_revision: previous.revision, language: value } })).ok()).toBe(true);
-    if (rendered) {
-      await page.evaluate(id => window.dispatchEvent(new StorageEvent("storage", { key: `account-appearance:${id}` })), account.id);
-      await expect(page.locator("html")).toHaveAttribute("lang", value === "zh" ? "zh-Hans" : "en");
-    }
-  };
+  const errors = collectPageErrors(page);
+  const studio = await openStudio(page);
+  const { session, headers, grant, language } = studio;
   await language("en", false);
-  await page.goto("/volumes-studio/"); await page.getByRole("link", { name: "Sign in", exact: true }).click();
-  const session = await (await page.request.get("/volumes-studio/api/v1/session")).json();
-  const headers = { Origin: origin, "X-CSRF-Token": session.csrf };
-  const created = await page.request.post("/volumes-studio/api/v1/libraries", { headers, data: { request_id: crypto.randomUUID(), name: `Conflict recovery ${crypto.randomUUID()}` } });
-  expect(created.ok()).toBe(true); const library = await created.json();
-  const grant = async (action: string, effect: string, revision: number) => {
-    const response = await page.request.post("/api/admin/studio-grants", { headers: { Origin: origin }, data: { request_id: crypto.randomUUID(), kind: "account", subject_id: session.subject, library_id: library.id, action, effect, expected_revision: revision } });
-    expect(response.ok(), await response.text()).toBe(true);
-  };
+  const library = await studio.library(`Conflict recovery ${crypto.randomUUID()}`);
   // Creating a library grants its creator every Studio action.
   const root = `/volumes-studio/api/v1/libraries/${library.id}`;
   const get = async (suffix: string) => { const response = await page.request.get(root + suffix); expect(response.ok(), await response.text()).toBe(true); return response.json(); };
@@ -41,9 +27,9 @@ for (const width of [390, 1440]) test(`conflict edits and exact operations recov
   await post("/integrations/reviews", { prepared_digest: prepared.digest, verdict: "approve" });
   await post("/integrations/merge", { prepared_digest: prepared.digest, expected_main: main.commit_id });
   await page.goto(`/volumes-studio/libraries/${library.id}?branch=${candidate.id}`);
-  await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
   await expect(page.getByRole("button", { name: "Prepare integration", exact: true })).toBeEnabled();
-  await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
   await page.getByRole("button", { name: "Prepare integration", exact: true }).press("Enter");
   const conflicts = page.getByRole("region", { name: "Resolve merge conflicts", exact: true });
   await conflicts.getByRole("button", { name: "lesson.md", exact: true }).press("Enter");
@@ -66,9 +52,9 @@ for (const width of [390, 1440]) test(`conflict edits and exact operations recov
   await conflicts.getByLabel("Resolution choice", { exact: true }).selectOption("text");
   // A failed storage write must not restore an older persisted draft over newer in-memory text.
   await conflicts.getByLabel("Resolved text", { exact: true }).fill("Older persisted resolution");
-  await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
   await expect(page.getByRole("button", { name: "Prepare integration", exact: true })).toBeDisabled();
-  await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
   await expect(page.getByRole("button", { name: "Reload integration review", exact: true })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Prepare selected composition", exact: true })).toBeDisabled();
   await page.evaluate(() => {
@@ -80,18 +66,18 @@ for (const width of [390, 1440]) test(`conflict edits and exact operations recov
   await expect(conflicts.getByRole("alert")).toContainText("Local conflict recovery is unavailable.");
   await conflicts.getByRole("button", { name: "Reload conflict workspace", exact: true }).click();
   await expect(conflicts.getByLabel("Resolved text", { exact: true })).toHaveValue("Newer in-memory resolution");
-  await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
   await expect(page.getByRole("button", { name: "Prepare integration", exact: true })).toBeDisabled();
   await page.evaluate(() => (window as unknown as { restoreConflictStorage: () => void }).restoreConflictStorage());
   await conflicts.getByLabel("Resolved text", { exact: true }).fill("My retained resolution");
   await page.reload();
   await expect(conflicts.getByLabel("Resolved text", { exact: true })).toHaveValue("My retained resolution");
   await expect(conflicts.getByRole("button", { name: "Prepare resolved integration", exact: true })).toBeDisabled();
-  await grant("volume.read", "deny", 1);
+  await grant("volume.read", "deny", 1, library);
   await conflicts.getByRole("button", { name: "Reload conflict workspace", exact: true }).click();
   await expect(conflicts).toContainText("Conflict evidence is unavailable.");
   await expect(conflicts.locator("pre")).toHaveCount(0); await expect(conflicts.getByLabel("Resolved text", { exact: true })).toHaveCount(0);
-  await grant("volume.read", "allow", 2);
+  await grant("volume.read", "allow", 2, library);
   await conflicts.getByRole("button", { name: "Reload conflict workspace", exact: true }).click();
   await expect(conflicts.getByLabel("Resolved text", { exact: true })).toHaveValue("My retained resolution");
   let lostSave = false;
@@ -144,7 +130,7 @@ for (const width of [390, 1440]) test(`conflict edits and exact operations recov
   await page.route(`**${root}/integrations/*`, route => route.request().method() === "GET" ? route.abort("failed") : route.continue());
   await conflicts.getByRole("button", { name: "Recover conflict operation", exact: true }).click();
   await expect(conflicts).toHaveCount(0);
-  await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
   await expect(page.getByRole("region", { name: "Integration review", exact: true }).getByRole("alert")).toBeVisible();
   await page.unroute(`**${root}/integrations/*`);
   await page.reload();
@@ -152,7 +138,7 @@ for (const width of [390, 1440]) test(`conflict edits and exact operations recov
   const digest = new URL(page.url()).searchParams.get("integration")!;
   expect(digest).toBeTruthy();
   await expect(page.getByRole("button", { name: "Merge approved integration", exact: true })).toBeDisabled();
-  await page.getByRole("navigation", { name: "Library views", exact: true }).getByRole("button", { name: "Review", exact: true }).click();
+  await openReview(page);
   await page.getByRole("button", { name: "Approve integration", exact: true }).click();
   await page.getByRole("button", { name: "Merge approved integration", exact: true }).click(); await page.getByRole("dialog", { name: "Merge into main" }).getByRole("button", { name: "Merge", exact: true }).click();
   await expect(page.getByText("Acceptance is complete. Publishing creates a version; it does not deploy to Projects.")).toBeVisible();

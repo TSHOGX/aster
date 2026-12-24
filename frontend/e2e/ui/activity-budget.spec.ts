@@ -234,6 +234,7 @@ test("active turn collapsed-detail CPU profile", async ({ page, context }) => {
     page.locator('[data-timeline-id="tool-39"] > summary'),
   ).toContainText("Running bash");
   const useful = performance.now() - start;
+  // Keep profiling after the useful frame: long tasks of the same update.
   await page.waitForTimeout(300);
   const profile = await cdp.send("Profiler.stop");
   await cdp.send("HeapProfiler.collectGarbage");

@@ -17,6 +17,11 @@ const officeTests = ["office-visual.spec.ts", "preview-accessibility.spec.ts"];
 export default defineConfig({
   globalSetup: "./e2e/ui-setup.ts",
   testDir: "./e2e/ui",
+  // Four, the cores of the runner. The project `idle` holds a worker for its
+  // whole 120-second observation and only waits, and `office` holds another,
+  // so the `ui` tests have two workers for that time. A fifth worker gives
+  // them a third, but on four cores every test then runs slower: in CI the
+  // suite took 260 s with five workers and 224 s with four.
   workers: profiling ? 1 : 4,
   forbidOnly: !!process.env.CI,
   // One CI retry reports transient failures as flaky; a repeat failure still fails.

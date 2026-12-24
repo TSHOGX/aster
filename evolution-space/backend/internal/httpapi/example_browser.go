@@ -221,26 +221,22 @@ func BrowserExampleAPI(client *appidentity.Client, store *projections.Store, opt
 			if pkg.Template.Ref.ID != r.PathValue("template") {
 				continue
 			}
+			// The example is installed as one change. Published one item at a
+			// time, the items before a conflict stayed in the catalog when a
+			// later one met it.
+			example := projections.Example{Template: pkg.Template}
 			for _, published := range pkg.Workflows {
-				raw, err := published.Workflow.Canonical()
-				if err == nil {
-					err = store.PublishWorkflow(r.Context(), published.Ref, raw)
-				}
-				if errors.Is(err, projections.ErrConflict) {
-					// Revision 1 already exists for a different model.
-					write(w, 409, map[string]string{"error": "installed_for_another_model"})
-					return
-				}
-				if err != nil {
-					write(w, 422, map[string]string{"error": "install_rejected"})
-					return
-				}
+				example.Workflows = append(example.Workflows, projections.ExampleWorkflow{Ref: published.Ref, Workflow: published.Workflow})
 			}
-			raw, _ := json.Marshal(pkg.Template)
-			if err = store.PublishDefinition(r.Context(), "template", raw); errors.Is(err, projections.ErrConflict) {
+			err = store.InstallExample(r.Context(), example)
+			if errors.Is(err, projections.ErrConflict) {
+				// A revision of one of the items is already published with
+				// different content, as when the example was installed for
+				// another model.
 				write(w, 409, map[string]string{"error": "installed_for_another_model"})
 				return
-			} else if err != nil {
+			}
+			if err != nil {
 				write(w, 422, map[string]string{"error": "install_rejected"})
 				return
 			}
